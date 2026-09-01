@@ -16,6 +16,7 @@ def test_openapi_exposes_versioned_public_contract(client: TestClient) -> None:
     assert "/api/v1/health/ready" in document["paths"]
     assert "/api/v1/system/runtime" in document["paths"]
     assert "/api/v1/test/ai/{capability}" in document["paths"]
+    assert "/api/v1/test/owned-resources" in document["paths"]
 
 
 def test_liveness_has_small_stable_external_contract(client: TestClient) -> None:

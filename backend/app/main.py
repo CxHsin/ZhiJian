@@ -1,4 +1,4 @@
-"""FastAPI application factory for the Wayfinder runtime foundation."""
+"""FastAPI application factory for the Wayfinder API."""
 
 from __future__ import annotations
 
@@ -6,15 +6,29 @@ import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
+from uuid import UUID
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .ai import Capability, OfflineResponses, build_adapters, describe_ai_runtime
+from .auth import (
+    AuthStore,
+    Credentials,
+    InMemoryAuthStore,
+    PostgresAuthStore,
+    UserRecord,
+    auth_response,
+    current_user,
+    extract_bearer_token,
+    public_user,
+)
 from .config import Settings, get_settings
-from .errors import StartupDependencyError
+from .errors import PublicApiError, StartupDependencyError
 from .migrations import check_database
+from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
 from .storage import check_storage
 
@@ -48,6 +62,8 @@ def create_app(
     *,
     readiness_probe: ReadinessProbe | None = None,
     offline_responses: OfflineResponses | None = None,
+    auth_store: AuthStore | None = None,
+    owned_resource_store: OwnedResourceStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -72,6 +88,10 @@ def create_app(
     )
     app.state.settings = settings
     app.state.readiness_probe = readiness_probe
+    app.state.auth_store = auth_store or (
+        InMemoryAuthStore() if settings.app_env == "test" else PostgresAuthStore(settings)
+    )
+    app.state.owned_resource_store = owned_resource_store or OwnedResourceStore()
     app.state.ai_adapters = build_adapters(
         settings,
         offline_responses=offline_responses,
@@ -81,9 +101,32 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=False,
-        allow_methods=["GET"],
-        allow_headers=["Content-Type"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
+
+    @app.exception_handler(PublicApiError)
+    async def public_api_error(_request: Request, exc: PublicApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": exc.code, "message": exc.message}},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(
+        _request: Request,
+        _exc: RequestValidationError,
+    ) -> JSONResponse:
+        # Validation details can echo untrusted input. Keep this boundary generic.
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "INVALID_REQUEST",
+                    "message": "the request fields are invalid",
+                }
+            },
+        )
 
     @app.get("/api/v1/health/live", tags=["health"])
     async def liveness() -> dict[str, str]:
@@ -117,6 +160,105 @@ def create_app(
             **settings.public_summary(),
             "ai": describe_ai_runtime(settings),
         }
+
+    @app.post("/api/v1/auth/register", tags=["auth"], status_code=status.HTTP_201_CREATED)
+    async def register(credentials: Credentials) -> JSONResponse:
+        session = app.state.auth_store.register(credentials.email, credentials.password)
+        return JSONResponse(
+            status_code=status.HTTP_201_CREATED,
+            content=auth_response(session),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/v1/auth/login", tags=["auth"])
+    async def login(credentials: Credentials) -> JSONResponse:
+        session = app.state.auth_store.login(credentials.email, credentials.password)
+        return JSONResponse(
+            content=auth_response(session),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/v1/auth/logout", tags=["auth"], status_code=status.HTTP_204_NO_CONTENT)
+    async def logout(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        token = extract_bearer_token(authorization)
+        request.app.state.auth_store.resolve(token)
+        request.app.state.auth_store.revoke(token)
+
+    @app.get("/api/v1/auth/me", tags=["auth"])
+    async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
+        return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
+
+    if settings.app_env == "test":
+
+        @app.post("/api/v1/test/auth/users/{user_id}/disable", tags=["test"], status_code=204)
+        async def disable_test_account(user_id: UUID) -> None:
+            app.state.auth_store.set_status(user_id, "disabled")
+
+        @app.post("/api/v1/test/auth/users/{user_id}/enable", tags=["test"], status_code=204)
+        async def enable_test_account(user_id: UUID) -> None:
+            app.state.auth_store.set_status(user_id, "active")
+
+        def serialize_owned_resource(resource) -> dict[str, str]:
+            return {"id": str(resource.id), "value": resource.value}
+
+        @app.post(
+            "/api/v1/test/owned-resources",
+            tags=["test"],
+            status_code=status.HTTP_201_CREATED,
+        )
+        async def create_test_owned_resource(
+            payload: OwnedResourceInput,
+            user: UserRecord = Depends(current_user),
+        ) -> dict[str, str]:
+            resource = app.state.owned_resource_store.create(user.id, payload.value)
+            return serialize_owned_resource(resource)
+
+        @app.get("/api/v1/test/owned-resources", tags=["test"])
+        async def list_test_owned_resources(
+            user: UserRecord = Depends(current_user),
+        ) -> dict[str, list[dict[str, str]]]:
+            resources = app.state.owned_resource_store.list_for_owner(user.id)
+            return {"items": [serialize_owned_resource(resource) for resource in resources]}
+
+        @app.get("/api/v1/test/owned-resources/{resource_id}", tags=["test"])
+        async def get_test_owned_resource(
+            request: Request,
+            resource_id: UUID,
+            user: UserRecord = Depends(current_user),
+        ) -> dict[str, str]:
+            resource = require_owned_resource(request, resource_id, user)
+            return serialize_owned_resource(resource)
+
+        @app.put("/api/v1/test/owned-resources/{resource_id}", tags=["test"])
+        async def update_test_owned_resource(
+            request: Request,
+            resource_id: UUID,
+            payload: OwnedResourceInput,
+            user: UserRecord = Depends(current_user),
+        ) -> dict[str, str]:
+            resource = require_owned_resource(request, resource_id, user)
+            updated = app.state.owned_resource_store.update_for_owner(
+                resource.id,
+                user.id,
+                payload.value,
+            )
+            return serialize_owned_resource(updated)
+
+        @app.delete(
+            "/api/v1/test/owned-resources/{resource_id}",
+            tags=["test"],
+            status_code=status.HTTP_204_NO_CONTENT,
+        )
+        async def delete_test_owned_resource(
+            request: Request,
+            resource_id: UUID,
+            user: UserRecord = Depends(current_user),
+        ) -> None:
+            resource = require_owned_resource(request, resource_id, user)
+            app.state.owned_resource_store.delete_for_owner(resource.id, user.id)
 
     if settings.app_env == "test" and settings.ai_runtime_mode == "offline_test":
 
