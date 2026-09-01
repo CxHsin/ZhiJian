@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
@@ -13,7 +13,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .ai import Capability, OfflineResponses, build_adapters, describe_ai_runtime
+from .ai import (
+    AIAdapter,
+    Capability,
+    OfflineResponses,
+    RealServiceConfigs,
+    build_adapters,
+    describe_ai_runtime,
+    public_ai_result,
+    safe_failure,
+)
 from .auth import (
     AuthStore,
     Credentials,
@@ -62,6 +71,8 @@ def create_app(
     *,
     readiness_probe: ReadinessProbe | None = None,
     offline_responses: OfflineResponses | None = None,
+    real_services: RealServiceConfigs | None = None,
+    real_adapters: Mapping[Capability, AIAdapter] | None = None,
     auth_store: AuthStore | None = None,
     owned_resource_store: OwnedResourceStore | None = None,
 ) -> FastAPI:
@@ -95,6 +106,8 @@ def create_app(
     app.state.ai_adapters = build_adapters(
         settings,
         offline_responses=offline_responses,
+        real_services=real_services,
+        real_adapters=real_adapters,
     )
 
     app.add_middleware(
@@ -260,19 +273,24 @@ def create_app(
             resource = require_owned_resource(request, resource_id, user)
             app.state.owned_resource_store.delete_for_owner(resource.id, user.id)
 
-    if settings.app_env == "test" and settings.ai_runtime_mode == "offline_test":
+    if settings.app_env == "test" and (
+        settings.ai_runtime_mode == "offline_test" or not settings.formal_demo
+    ):
 
         @app.post("/api/v1/test/ai/{capability}", tags=["test"])
-        async def invoke_offline_ai(
+        async def invoke_ai_contract(
             capability: Capability,
             request: dict[str, object],
         ) -> dict[str, object]:
-            result = app.state.ai_adapters[capability].invoke(request)
-            return {
-                "capability": result.capability,
-                "deterministic": result.deterministic,
-                "payload": dict(result.payload),
-            }
+            try:
+                result = app.state.ai_adapters[capability].invoke(request)
+            except Exception:
+                result = safe_failure(
+                    capability,
+                    "unavailable",
+                    deterministic=settings.ai_runtime_mode == "offline_test",
+                )
+            return public_ai_result(result)
 
     return app
 

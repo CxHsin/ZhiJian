@@ -9,7 +9,6 @@ from urllib.parse import urlparse
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 RuntimeEnvironment = Literal["development", "test", "demo"]
 AIRuntimeMode = Literal["real", "offline_test"]
 
@@ -62,6 +61,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "AI_RUNTIME_MODE=offline_test cannot be combined with FORMAL_DEMO=true; "
                 "formal demonstrations must use real configured services"
+            )
+        if self.ai_runtime_mode == "offline_test" and self.app_env not in {"test", "development"}:
+            raise ValueError(
+                "AI_RUNTIME_MODE=offline_test is only allowed in test or development environments"
             )
         if not self.run_startup_checks and self.app_env == "demo":
             raise ValueError("RUN_STARTUP_CHECKS=false is only allowed outside formal demo mode")

@@ -68,6 +68,7 @@ def main() -> None:
         '"/api/v1/test/ai/{capability}"',
         'settings.app_env == "test"',
         'settings.ai_runtime_mode == "offline_test"',
+        "not settings.formal_demo",
     )
     require_text(
         "backend/Dockerfile",
