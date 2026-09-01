@@ -1,0 +1,85 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wayfinder}
+      POSTGRES_USER: ${POSTGRES_USER:-wayfinder}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env and set POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ${POSTGRES_DATA_DIR:-./data/postgres}:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" &&
+          psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAc
+          "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector')"
+          | tr -d '[:space:]' | grep -q '^t$'
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      APP_ENV: demo
+      FORMAL_DEMO: "true"
+      AI_RUNTIME_MODE: real
+      RUN_STARTUP_CHECKS: "true"
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wayfinder}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-wayfinder}
+      STORAGE_ROOT: /data
+      CORS_ORIGINS: http://127.0.0.1:${WEB_PORT:-5173},http://localhost:${WEB_PORT:-5173}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - ${APP_DATA_DIR:-./data/app}:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import urllib.request;
+          urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=2)
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "worker.main"]
+    environment:
+      APP_ENV: demo
+      FORMAL_DEMO: "true"
+      AI_RUNTIME_MODE: real
+      RUN_STARTUP_CHECKS: "true"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wayfinder}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-wayfinder}
+      STORAGE_ROOT: /data
+    volumes:
+      - ${APP_DATA_DIR:-./data/app}:/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
