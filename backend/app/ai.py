@@ -36,6 +36,48 @@ FailureCategory = Literal[
 
 
 @dataclass(frozen=True)
+class AIServiceAdapterDescriptor:
+    """Safe metadata for the adapters offered by the configuration UI."""
+
+    service_type: str
+    label: str
+    capabilities: tuple[Capability, ...]
+    endpoint_hint: str
+    supports_custom_endpoint: bool = True
+
+    def to_payload(self) -> dict[str, object]:
+        return {
+            "service_type": self.service_type,
+            "label": self.label,
+            "capabilities": list(self.capabilities),
+            "endpoint_hint": self.endpoint_hint,
+            "supports_custom_endpoint": self.supports_custom_endpoint,
+        }
+
+
+AI_SERVICE_ADAPTERS: tuple[AIServiceAdapterDescriptor, ...] = (
+    AIServiceAdapterDescriptor(
+        service_type="json",
+        label="通用 JSON OCR",
+        capabilities=("ocr",),
+        endpoint_hint="https://example.com/ocr",
+    ),
+    AIServiceAdapterDescriptor(
+        service_type="openai_compatible",
+        label="OpenAI 兼容接口",
+        capabilities=("embedding", "llm"),
+        endpoint_hint="https://example.com/v1",
+    ),
+)
+
+
+def describe_ai_service_adapters() -> list[dict[str, object]]:
+    """Return preset adapter metadata without provider credentials or errors."""
+
+    return [adapter.to_payload() for adapter in AI_SERVICE_ADAPTERS]
+
+
+@dataclass(frozen=True)
 class OCRTextBlock:
     """A normalized OCR block with an optional ``[x, y, width, height]`` box."""
 
@@ -531,6 +573,28 @@ def build_adapters(
             checked_adapter = _DimensionCheckingAdapter(checked_adapter, config.dimension)
         adapters[capability] = checked_adapter
     return adapters
+
+
+def validate_service_config(
+    capability: Capability,
+    service_config: ServiceConfig,
+    *,
+    deterministic: bool,
+) -> AIResult | None:
+    """Validate a connection-test candidate without invoking a provider."""
+
+    _, failure = _coerce_service_config(
+        capability,
+        service_config,
+        allow_custom_service_type=True,
+    )
+    if failure is None or failure.failure is None:
+        return None
+    return safe_failure(
+        capability,
+        _normalize_failure_category(failure.failure.category),
+        deterministic=deterministic,
+    )
 
 
 def build_adapters_for_user(

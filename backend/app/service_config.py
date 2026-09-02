@@ -9,13 +9,13 @@ import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import RLock
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .ai import CAPABILITIES, Capability, ServiceConfig
+from .ai import CAPABILITIES, Capability, FailureCategory, ServiceConfig
 from .config import Settings
 from .errors import PublicApiError
 
@@ -183,6 +183,8 @@ class AIServiceConfigInput(BaseModel):
     dimension: int | None = Field(default=None, gt=0)
     timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     max_retries: int = Field(default=2, ge=0, le=3)
+    status: Literal["available", "unavailable"] | None = None
+    failure_category: FailureCategory | None = None
 
     @field_validator("service_type", "endpoint", "model", mode="before")
     @classmethod
@@ -242,6 +244,10 @@ def _validate_input(
         raise InvalidAIConfig()
     if capability == "embedding" and payload.dimension is None:
         raise InvalidAIConfig()
+    if payload.status != "unavailable" and payload.failure_category is not None:
+        raise InvalidAIConfig()
+    if payload.status == "unavailable" and payload.failure_category is None:
+        raise InvalidAIConfig()
 
 
 def _public_config(record: AIServiceConfigRecord, *, has_api_key: bool) -> dict[str, object]:
@@ -259,9 +265,46 @@ def _public_config(record: AIServiceConfigRecord, *, has_api_key: bool) -> dict[
         "has_api_key": has_api_key,
         "api_key_masked": MASKED_API_KEY if has_api_key else None,
         "requires_reentry": not has_api_key,
+        "recovery_direction": (
+            "重新录入 API Key" if not has_api_key else _recovery_direction(record.failure_category)
+        ),
         "created_at": record.created_at.isoformat(),
         "updated_at": record.updated_at.isoformat(),
+}
+
+
+def _recovery_direction(category: str | None) -> str | None:
+    directions = {
+        "authentication": "检查 API Key 和服务权限后重新测试",
+        "quota": "检查服务额度或账单状态后重新测试",
+        "connection": "检查服务地址和网络连接后重新测试",
+        "network_timeout": "检查网络连接或服务超时设置后重新测试",
+        "invalid_parameters": "检查模型、请求参数和能力配置后重新测试",
+        "incompatible_response": "检查服务类型、适配器和返回格式是否匹配",
+        "dimension_mismatch": "将 Embedding 维度调整为服务实际维度后重新测试",
+        "configuration_protection": "重新录入 API Key 以恢复配置保护",
+        "not_configured": "填写服务类型、地址和必要凭据后重新测试",
+        "unavailable": "检查服务配置和运行状态后重新测试",
     }
+    return directions.get(category)
+
+
+def _next_status(
+    existing: AIServiceConfigRecord | None,
+    payload: AIServiceConfigInput,
+) -> str:
+    if payload.status is not None:
+        return payload.status
+    return existing.status if existing is not None else "available"
+
+
+def _next_failure_category(
+    existing: AIServiceConfigRecord | None,
+    payload: AIServiceConfigInput,
+) -> str | None:
+    if payload.status is not None:
+        return payload.failure_category
+    return existing.failure_category if existing is not None else None
 
 
 def _redacted_config(record: AIServiceConfigRecord) -> dict[str, object]:
@@ -287,6 +330,10 @@ class AIConfigStore(Protocol):
     def delete(self, user_id: UUID | str, capability: Capability) -> None: ...
 
     def get_service_config(
+        self, user_id: UUID | str, capability: Capability
+    ) -> ServiceConfig | None: ...
+
+    def get_service_config_for_connection_test(
         self, user_id: UUID | str, capability: Capability
     ) -> ServiceConfig | None: ...
 
@@ -333,8 +380,13 @@ class _ProtectedConfigMixin:
             return self._available_public(record)
         return _public_config(record, has_api_key=True)
 
-    def _runtime_config(self, record: AIServiceConfigRecord) -> ServiceConfig | None:
-        if (
+    def _runtime_config(
+        self,
+        record: AIServiceConfigRecord,
+        *,
+        allow_unavailable: bool = False,
+    ) -> ServiceConfig | None:
+        if not allow_unavailable and (
             record.status != "available"
             and record.failure_category != "configuration_protection"
         ):
@@ -471,12 +523,8 @@ class InMemoryAIConfigStore(_ProtectedConfigMixin):
                 timeout_seconds=payload.timeout_seconds,
                 max_retries=payload.max_retries,
                 encrypted_api_key=encrypted,
-                status="available"
-                if payload.api_key is not None
-                else (existing.status if existing else "available"),
-                failure_category=None
-                if payload.api_key is not None
-                else (existing.failure_category if existing else None),
+                status=_next_status(existing, payload),
+                failure_category=_next_failure_category(existing, payload),
                 created_at=existing.created_at if existing else now,
                 updated_at=now,
             )
@@ -495,6 +543,17 @@ class InMemoryAIConfigStore(_ProtectedConfigMixin):
         with self._lock:
             record = self._get_record(user_id, capability)
         return None if record is None else self._runtime_config(record)
+
+    def get_service_config_for_connection_test(
+        self, user_id: UUID | str, capability: Capability
+    ) -> ServiceConfig | None:
+        with self._lock:
+            record = self._get_record(user_id, capability)
+        return (
+            None
+            if record is None
+            else self._runtime_config(record, allow_unavailable=True)
+        )
 
     def export_redacted(self, user_id: UUID | str | None = None) -> dict[str, object]:
         owners = {_user_uuid(user_id)} if user_id is not None else None
@@ -677,8 +736,8 @@ class PostgresAIConfigStore(_ProtectedConfigMixin):
                         payload.timeout_seconds,
                         payload.max_retries,
                         encrypted,
-                        "available" if payload.api_key is not None else existing.status,
-                        None if payload.api_key is not None else existing.failure_category,
+                        _next_status(existing, payload),
+                        _next_failure_category(existing, payload),
                     ),
                 )
                 record = self._record(cursor.fetchone())
@@ -703,6 +762,16 @@ class PostgresAIConfigStore(_ProtectedConfigMixin):
     ) -> ServiceConfig | None:
         record = self._fetch_one(_user_uuid(user_id), capability)
         return None if record is None else self._runtime_config(record)
+
+    def get_service_config_for_connection_test(
+        self, user_id: UUID | str, capability: Capability
+    ) -> ServiceConfig | None:
+        record = self._fetch_one(_user_uuid(user_id), capability)
+        return (
+            None
+            if record is None
+            else self._runtime_config(record, allow_unavailable=True)
+        )
 
     def export_redacted(self, user_id: UUID | str | None = None) -> dict[str, object]:
         if user_id is not None:

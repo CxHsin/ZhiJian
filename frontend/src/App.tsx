@@ -3,14 +3,20 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   ApiError,
   deleteAIConfiguration,
+  getAICapabilities,
+  getAIServiceAdapters,
   getAIConfigurations,
   getReady,
   getRuntime,
   login,
   register,
   saveAIConfiguration,
+  testAIConfiguration,
+  type AIConnectionTestResult,
   type AIConfiguration,
   type AIConfigurationInput,
+  type AICapabilityStatus,
+  type AIServiceAdapter,
   type AuthResponse,
   type ReadyResponse,
   type RuntimeResponse,
@@ -32,6 +38,15 @@ type ConfigForm = {
   timeout_seconds: string;
   max_retries: string;
 };
+
+function emptyCapabilityStatus(capability: Capability): AICapabilityStatus {
+  return {
+    capability,
+    status: "not_configured",
+    failure_category: "not_configured",
+    recovery_direction: "填写服务类型、地址和必要凭据后重新测试",
+  };
+}
 
 const capabilities: Array<{ id: Capability; label: string; hint: string }> = [
   { id: "ocr", label: "OCR", hint: "图片文字识别" },
@@ -65,39 +80,76 @@ function ConfigCard({
   hint,
   token,
   config,
+  adapters,
+  capabilityStatus,
   onChanged,
+  onSaved,
 }: {
   capability: Capability;
   label: string;
   hint: string;
   token: string;
   config: AIConfiguration | null;
+  adapters: AIServiceAdapter[];
+  capabilityStatus: AICapabilityStatus;
   onChanged: (config: AIConfiguration | null) => void;
+  onSaved?: (config: AIConfiguration) => void;
 }) {
   const [form, setForm] = useState<ConfigForm>(() => formFromConfig(config, capability));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<AIConnectionTestResult | null>(null);
+
+  const displayedStatus = config?.status ?? capabilityStatus.status;
+  const displayedFailure = config?.failure_category ?? capabilityStatus.failure_category;
+  const displayedRecovery = config?.recovery_direction ?? capabilityStatus.recovery_direction;
 
   useEffect(() => setForm(formFromConfig(config, capability)), [config, capability]);
 
-  const update = (field: keyof ConfigForm, value: string) =>
+  const update = (field: keyof ConfigForm, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
+    setTestResult(null);
+  };
+
+  const inputFromForm = (): AIConfigurationInput => ({
+    service_type: form.service_type,
+    endpoint: form.endpoint,
+    api_key: form.api_key.trim() || null,
+    model: form.model.trim() || null,
+    dimension: form.dimension.trim() ? Number(form.dimension) : null,
+    timeout_seconds: Number(form.timeout_seconds),
+    max_retries: Number(form.max_retries),
+  });
+
+  const testConnection = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setTestResult(await testAIConfiguration(token, capability, inputFromForm()));
+    } catch (testError) {
+      setError(errorMessage(testError));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const input: AIConfigurationInput = {
-      service_type: form.service_type,
-      endpoint: form.endpoint,
-      api_key: form.api_key.trim() || null,
-      model: form.model.trim() || null,
-      dimension: form.dimension.trim() ? Number(form.dimension) : null,
-      timeout_seconds: Number(form.timeout_seconds),
-      max_retries: Number(form.max_retries),
-    };
+    const input: AIConfigurationInput = inputFromForm();
+    if (testResult?.status === "unavailable" && testResult.failure) {
+      input.status = "unavailable";
+      input.failure_category = testResult.failure.category;
+    } else if (testResult?.status === "available") {
+      input.status = "available";
+      input.failure_category = null;
+    }
     try {
-      onChanged(await saveAIConfiguration(token, capability, input));
+      const saved = await saveAIConfiguration(token, capability, input);
+      onChanged(saved);
+      onSaved?.(saved);
+      setTestResult(null);
     } catch (submissionError) {
       setError(errorMessage(submissionError));
     } finally {
@@ -126,17 +178,24 @@ function ConfigCard({
           <span className="label">{label}</span>
           <h3>{hint}</h3>
         </div>
-        <span className={config?.status === "available" ? "status ok" : "status warn"}>
-          {config?.status === "available" ? "可用" : config ? "需重新录入" : "未配置"}
-        </span>
+          <span className={displayedStatus === "available" ? "status ok" : "status warn"}>
+            {displayedStatus === "available" ? "可用" : displayedStatus === "unavailable" ? "不可用" : "未配置"}
+          </span>
       </div>
       <form onSubmit={submit}>
         <label>
-          服务类型
-          <input value={form.service_type} onChange={(event) => update("service_type", event.target.value)} required />
-        </label>
-        <label>
-          Endpoint
+           适配器
+           <select value={form.service_type} onChange={(event) => update("service_type", event.target.value)} required>
+             {Array.from(new Set([
+               ...adapters.filter((adapter) => adapter.capabilities.includes(capability)).map((adapter) => adapter.service_type),
+               form.service_type,
+             ])).map((serviceType) => (
+               <option key={serviceType} value={serviceType}>{serviceType}</option>
+             ))}
+           </select>
+         </label>
+         <label>
+           Endpoint <span className="muted">支持兼容自定义地址</span>
           <input type="url" value={form.endpoint} onChange={(event) => update("endpoint", event.target.value)} required />
         </label>
         <label>
@@ -172,9 +231,20 @@ function ConfigCard({
             <input type="number" min="0" max="3" value={form.max_retries} onChange={(event) => update("max_retries", event.target.value)} required />
           </label>
         </div>
+        {testResult && (
+          <div className={testResult.status === "available" ? "test-result success" : "test-result failure"}>
+            <strong>{testResult.status === "available" ? "连接测试成功" : "连接测试失败"}</strong>
+            {testResult.failure && <p>{testResult.failure.category}：{testResult.failure.recovery_direction}</p>}
+            {testResult.test_kind === "deterministic" && <p className="muted">当前为离线测试模式，结果仅用于验证流程。</p>}
+          </div>
+        )}
+        {displayedStatus !== "available" && displayedRecovery && !testResult && (
+          <p className="form-error">{displayedFailure}：{displayedRecovery}</p>
+        )}
         {error && <p className="form-error">{error}</p>}
         <div className="actions">
-          <button type="submit" disabled={busy}>{busy ? "保存中…" : "保存配置"}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={testConnection}>{busy ? "测试中…" : "测试连接"}</button>
+          <button type="submit" disabled={busy}>{busy ? "保存中…" : testResult?.status === "unavailable" ? "保存为不可用" : "保存配置"}</button>
           {config && <button type="button" className="secondary danger" disabled={busy} onClick={remove}>删除配置</button>}
         </div>
       </form>
@@ -187,6 +257,14 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [configs, setConfigs] = useState<Record<Capability, AIConfiguration | null>>({ ocr: null, embedding: null, llm: null });
+  const [capabilityStatuses, setCapabilityStatuses] = useState<Record<Capability, AICapabilityStatus>>({
+    ocr: { capability: "ocr", status: "not_configured", failure_category: "not_configured", recovery_direction: null },
+    embedding: { capability: "embedding", status: "not_configured", failure_category: "not_configured", recovery_direction: null },
+    llm: { capability: "llm", status: "not_configured", failure_category: "not_configured", recovery_direction: null },
+  });
+  const [adapters, setAdapters] = useState<AIServiceAdapter[]>([]);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardIndex, setWizardIndex] = useState(0);
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -214,12 +292,25 @@ function App() {
         : await register(email, password);
       setUser(response.user);
       setToken(response.access_token);
-      const saved = await getAIConfigurations(response.access_token);
+      const [saved, capabilityCatalog, adapterCatalog] = await Promise.all([
+        getAIConfigurations(response.access_token),
+        getAICapabilities(response.access_token),
+        getAIServiceAdapters(response.access_token),
+      ]);
       setConfigs({
         ocr: saved.items.find((item) => item.capability === "ocr") ?? null,
         embedding: saved.items.find((item) => item.capability === "embedding") ?? null,
         llm: saved.items.find((item) => item.capability === "llm") ?? null,
       });
+      setCapabilityStatuses({
+        ocr: capabilityCatalog.items.find((item) => item.capability === "ocr") ?? emptyCapabilityStatus("ocr"),
+        embedding: capabilityCatalog.items.find((item) => item.capability === "embedding") ?? emptyCapabilityStatus("embedding"),
+        llm: capabilityCatalog.items.find((item) => item.capability === "llm") ?? emptyCapabilityStatus("llm"),
+      });
+      setAdapters(adapterCatalog.items);
+      const wizardKey = `zhijian-ai-wizard-skipped:${response.user.id}`;
+      setWizardOpen(saved.items.length === 0 && localStorage.getItem(wizardKey) !== "1");
+      setWizardIndex(0);
     } catch (error) {
       setAuthError(errorMessage(error));
     }
@@ -229,6 +320,13 @@ function App() {
     setUser(null);
     setToken(null);
     setConfigs({ ocr: null, embedding: null, llm: null });
+    setCapabilityStatuses({
+      ocr: emptyCapabilityStatus("ocr"),
+      embedding: emptyCapabilityStatus("embedding"),
+      llm: emptyCapabilityStatus("llm"),
+    });
+    setAdapters([]);
+    setWizardOpen(false);
     setPassword("");
   };
 
@@ -241,11 +339,34 @@ function App() {
         .map(([name, check]) => `${name}：${check.message ?? "不可用"}`)
         .join("；")
     : null;
+  const currentWizardCapability = capabilities[wizardIndex] ?? capabilities[0];
+  const updateConfiguration = (capability: Capability, config: AIConfiguration | null) => {
+    setConfigs((current) => ({ ...current, [capability]: config }));
+    setCapabilityStatuses((current) => ({
+      ...current,
+      [capability]: config
+        ? {
+            capability,
+            status: config.status,
+            failure_category: config.failure_category,
+            recovery_direction: config.recovery_direction,
+          }
+        : emptyCapabilityStatus(capability),
+    }));
+  };
+  const skipWizard = () => {
+    if (user) localStorage.setItem(`zhijian-ai-wizard-skipped:${user.id}`, "1");
+    setWizardOpen(false);
+  };
+  const advanceWizard = () => {
+    if (wizardIndex < capabilities.length - 1) setWizardIndex((index) => index + 1);
+    else setWizardOpen(false);
+  };
 
   return (
     <main className="shell">
       <section className="hero">
-        <p className="eyebrow">WAYFINDER · T04</p>
+        <p className="eyebrow">WAYFINDER · T05</p>
         <h1>知笺</h1>
         <p className="subtitle">本地运行的 OCR 与语义检索笔记系统</p>
       </section>
@@ -296,21 +417,53 @@ function App() {
         <>
           <section className="panel account-bar">
             <div><span className="label">当前账户</span><strong>{user.email}</strong></div>
-            <button className="secondary" onClick={logout}>退出登录</button>
+            <div className="actions">
+              <button className="secondary" onClick={() => { setWizardIndex(0); setWizardOpen(true); }}>配置向导</button>
+              <button className="secondary" onClick={logout}>退出登录</button>
+            </div>
           </section>
-          <section className="config-grid" aria-label="AI 服务配置">
-            {capabilities.map(({ id, label, hint }) => (
-              <ConfigCard
-                key={id}
-                capability={id}
-                label={label}
-                hint={hint}
+          {wizardOpen ? (
+            <section className="panel wizard" aria-label="AI 服务配置向导">
+              <div className="wizard-heading">
+                <div>
+                  <span className="label">AI 服务配置</span>
+                  <h2>配置 {currentWizardCapability.label}</h2>
+                </div>
+                <span className="muted">步骤 {wizardIndex + 1} / {capabilities.length}</span>
+              </div>
+      <ConfigCard
+                capability={currentWizardCapability.id}
+                label={currentWizardCapability.label}
+                hint={currentWizardCapability.hint}
                 token={token}
-                config={configs[id]}
-                onChanged={(config) => setConfigs((current) => ({ ...current, [id]: config }))}
+                config={configs[currentWizardCapability.id]}
+                adapters={adapters}
+                capabilityStatus={capabilityStatuses[currentWizardCapability.id]}
+                onChanged={(config) => updateConfiguration(currentWizardCapability.id, config)}
+                onSaved={advanceWizard}
               />
-            ))}
-          </section>
+              <div className="wizard-actions">
+                <button type="button" className="secondary" onClick={skipWizard}>跳过向导</button>
+                <button type="button" className="secondary" onClick={advanceWizard}>稍后配置此项</button>
+              </div>
+            </section>
+          ) : (
+            <section className="config-grid" aria-label="AI 服务配置">
+              {capabilities.map(({ id, label, hint }) => (
+                <ConfigCard
+                  key={id}
+                  capability={id}
+                  label={label}
+                  hint={hint}
+                  token={token}
+                  config={configs[id]}
+                  adapters={adapters}
+                  capabilityStatus={capabilityStatuses[id]}
+                  onChanged={(config) => updateConfiguration(id, config)}
+                />
+              ))}
+            </section>
+          )}
         </>
       )}
     </main>

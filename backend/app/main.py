@@ -18,11 +18,14 @@ from .ai import (
     Capability,
     OfflineResponses,
     RealServiceConfigs,
+    ServiceConfig,
     build_adapters,
     build_adapters_for_user,
     describe_ai_runtime,
+    describe_ai_service_adapters,
     public_ai_result,
     safe_failure,
+    validate_service_config,
 )
 from .auth import (
     AuthStore,
@@ -50,6 +53,24 @@ from .service_config import (
 from .storage import check_storage
 
 ReadinessProbe = Callable[[Settings], dict[str, object]]
+
+
+def _connection_test_request(capability: Capability) -> dict[str, object]:
+    """Use small, non-user data probes for configuration validation."""
+
+    if capability == "ocr":
+        return {
+            "image": (
+                "data:image/png;base64,"
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+        }
+    if capability == "embedding":
+        return {"text": "Wayfinder connection test"}
+    return {
+        "question": "What is this connection test?",
+        "evidence": [{"title": "Connection test", "snippet": "This is a connectivity probe."}],
+    }
 
 
 def _readiness_snapshot(settings: Settings) -> dict[str, object]:
@@ -124,6 +145,7 @@ def create_app(
         real_services=real_services,
         real_adapters=real_adapters,
     )
+    app.state.real_adapters = real_adapters or {}
 
     app.add_middleware(
         CORSMiddleware,
@@ -226,6 +248,39 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/ai-service-adapters", tags=["ai-configurations"])
+    async def list_ai_service_adapters(
+        _user: UserRecord = Depends(current_user),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content={"items": describe_ai_service_adapters()},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/ai-capabilities", tags=["ai-configurations"])
+    async def list_ai_capabilities(user: UserRecord = Depends(current_user)) -> JSONResponse:
+        configurations = {
+            item["capability"]: item for item in app.state.ai_config_store.list_for_user(user.id)
+        }
+        items: list[dict[str, object]] = []
+        for capability in ("ocr", "embedding", "llm"):
+            configuration = configurations.get(capability)
+            if configuration is None:
+                items.append(
+                    {
+                        "capability": capability,
+                        "status": "not_configured",
+                        "failure_category": "not_configured",
+                        "recovery_direction": "填写服务类型、地址和必要凭据后测试",
+                    }
+                )
+            else:
+                items.append(configuration)
+        return JSONResponse(
+            content={"items": items},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/v1/ai-configurations/{capability}", tags=["ai-configurations"])
     async def get_ai_configuration(
         capability: Capability,
@@ -235,6 +290,57 @@ def create_app(
             content=app.state.ai_config_store.get_public(user.id, capability),
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.post("/api/v1/ai-configurations/{capability}/test", tags=["ai-configurations"])
+    async def test_ai_configuration(
+        capability: Capability,
+        payload: AIServiceConfigInput,
+        user: UserRecord = Depends(current_user),
+    ) -> JSONResponse:
+        existing = app.state.ai_config_store.get_service_config_for_connection_test(
+            user.id, capability
+        )
+        api_key = payload.api_key or (existing.api_key if existing is not None else None)
+        candidate = ServiceConfig(
+            capability=capability,
+            service_type=payload.service_type,
+            endpoint=payload.endpoint,
+            api_key=api_key,
+            model=payload.model,
+            dimension=payload.dimension,
+            timeout_seconds=payload.timeout_seconds,
+            max_retries=payload.max_retries,
+        )
+        validation_failure = validate_service_config(
+            capability,
+            candidate,
+            deterministic=settings.ai_runtime_mode == "offline_test",
+        )
+        if validation_failure is not None:
+            public = public_ai_result(validation_failure)
+            public["status"] = "unavailable"
+            public["test_kind"] = (
+                "deterministic" if validation_failure.deterministic else "real"
+            )
+            return JSONResponse(content=public, headers={"Cache-Control": "no-store"})
+        candidate_services = {capability: candidate}
+        if settings.ai_runtime_mode == "offline_test":
+            adapters = build_adapters(
+                settings,
+                offline_responses=offline_responses,
+                real_adapters=app.state.real_adapters,
+            )
+        else:
+            adapters = build_adapters(
+                settings,
+                real_services=candidate_services,
+                real_adapters=app.state.real_adapters,
+            )
+        result = adapters[capability].invoke(_connection_test_request(capability))
+        public = public_ai_result(result)
+        public["status"] = "available" if result.succeeded else "unavailable"
+        public["test_kind"] = "deterministic" if result.deterministic else "real"
+        return JSONResponse(content=public, headers={"Cache-Control": "no-store"})
 
     @app.put("/api/v1/ai-configurations/{capability}", tags=["ai-configurations"])
     async def put_ai_configuration(

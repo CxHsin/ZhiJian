@@ -62,8 +62,16 @@ export type AIConfiguration = {
   has_api_key: boolean;
   api_key_masked: string | null;
   requires_reentry: boolean;
+  recovery_direction: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type AICapabilityStatus = {
+  capability: AIConfiguration["capability"];
+  status: "not_configured" | "available" | "unavailable";
+  failure_category: string | null;
+  recovery_direction: string | null;
 };
 
 export type AIConfigurationInput = {
@@ -74,6 +82,28 @@ export type AIConfigurationInput = {
   dimension: number | null;
   timeout_seconds: number;
   max_retries: number;
+  status?: "available" | "unavailable";
+  failure_category?: string | null;
+};
+
+export type AIServiceAdapter = {
+  service_type: string;
+  label: string;
+  capabilities: Array<AIConfiguration["capability"]>;
+  endpoint_hint: string;
+  supports_custom_endpoint: boolean;
+};
+
+export type AIConnectionTestResult = {
+  capability: AIConfiguration["capability"];
+  deterministic: boolean;
+  status: "available" | "unavailable";
+  test_kind: "real" | "deterministic";
+  payload?: Record<string, unknown>;
+  failure?: {
+    category: string;
+    recovery_direction: string;
+  };
 };
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
@@ -132,6 +162,27 @@ export const login = (email: string, password: string): Promise<AuthResponse> =>
 export const getAIConfigurations = (token: string): Promise<{ items: AIConfiguration[] }> =>
   requestJson<{ items: AIConfiguration[] }>("/ai-configurations", {
     headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getAICapabilities = (token: string): Promise<{ items: AICapabilityStatus[] }> =>
+  requestJson<{ items: AICapabilityStatus[] }>("/ai-capabilities", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getAIServiceAdapters = (token: string): Promise<{ items: AIServiceAdapter[] }> =>
+  requestJson<{ items: AIServiceAdapter[] }>("/ai-service-adapters", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const testAIConfiguration = (
+  token: string,
+  capability: AIConfiguration["capability"],
+  input: AIConfigurationInput,
+): Promise<AIConnectionTestResult> =>
+  requestJson<AIConnectionTestResult>(`/ai-configurations/${capability}/test`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
   });
 
 export const saveAIConfiguration = (

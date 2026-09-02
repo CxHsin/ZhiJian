@@ -34,12 +34,16 @@ h2 { margin-top: 0; color: #172033; }
 .account-bar strong { display: block; margin-top: 8px; color: #172033; }
 .config-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
 .config-card { padding: 22px; }
+.wizard { display: block; }
+.wizard-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.wizard .config-card { margin-top: 20px; box-shadow: none; }
+.wizard-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .config-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
 .config-heading h3 { margin: 8px 0 0; color: #172033; font-size: 1.05rem; }
 .status { font-size: 0.8rem; font-weight: 700; white-space: nowrap; }
 label { display: grid; gap: 6px; margin-top: 14px; color: #526078; font-size: 0.84rem; font-weight: 650; }
-input { width: 100%; border: 1px solid #ccd5e0; border-radius: 9px; padding: 10px 11px; color: #243044; background: #fff; font: inherit; }
-input:focus { outline: 3px solid rgba(48, 119, 158, 0.18); border-color: #30779e; }
+input, select { width: 100%; border: 1px solid #ccd5e0; border-radius: 9px; padding: 10px 11px; color: #243044; background: #fff; font: inherit; }
+input:focus, select:focus { outline: 3px solid rgba(48, 119, 158, 0.18); border-color: #30779e; }
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .muted { color: #8894a6; font-weight: 500; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
@@ -48,6 +52,10 @@ button:disabled { cursor: wait; opacity: 0.6; }
 button.secondary { color: #31526a; background: #e8eef3; }
 button.danger { color: #9b3d3d; background: #fff0f0; }
 .form-error { margin-top: 12px !important; color: #9b3d3d !important; font-size: 0.9rem; }
+.test-result { margin-top: 14px; padding: 12px 14px; border-left: 3px solid #236d91; background: #f3f8fa; }
+.test-result p { margin-top: 5px !important; font-size: 0.88rem; }
+.test-result.success { border-color: #16795a; background: #f1faf6; }
+.test-result.failure { border-color: #ad7212; background: #fffaf0; }
 
 @media (max-width: 720px) {
   .shell { width: min(100% - 28px, 560px); padding: 32px 0; }
