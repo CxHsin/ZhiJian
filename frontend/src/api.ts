@@ -83,8 +83,15 @@ export type KeywordEvidence = {
 };
 
 export type KeywordMatch = {
-  source: "keyword";
+  source: "keyword" | "semantic" | "hybrid";
   explanation: string;
+};
+
+export type RetrievalMetadata = {
+  mode: "keyword" | "semantic" | "hybrid";
+  degraded: boolean;
+  incomplete: boolean;
+  message: string | null;
 };
 
 export type OrganizationItem = {
@@ -270,13 +277,13 @@ export type NoteSearchParams = {
 export const getNotes = (
   token: string,
   params: NoteSearchParams = {},
-): Promise<{ items: FormalNote[] }> => {
+): Promise<{ items: FormalNote[]; retrieval?: RetrievalMetadata }> => {
   const search = new URLSearchParams();
   if (params.q?.trim()) search.set("q", params.q.trim());
   if (params.category_id) search.set("category_id", params.category_id);
   for (const tagId of params.tag_ids ?? []) search.append("tag_ids", tagId);
   const suffix = search.toString() ? `?${search.toString()}` : "";
-  return requestJson<{ items: FormalNote[] }>(`/notes${suffix}`, {
+  return requestJson<{ items: FormalNote[]; retrieval?: RetrievalMetadata }>(`/notes${suffix}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
 };

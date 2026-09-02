@@ -75,6 +75,8 @@ class SemanticIndexStore(Protocol):
 
     def get_for_owner(self, note_id: UUID, owner_id: UUID) -> SemanticIndex | None: ...
 
+    def get_ready_chunks_for_owner(self, owner_id: UUID) -> list[SemanticChunk]: ...
+
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> None: ...
 
     def invalidate_for_owner(self, owner_id: UUID) -> None: ...
@@ -165,6 +167,24 @@ class InMemorySemanticIndexStore:
     def get_for_owner(self, note_id: UUID, owner_id: UUID) -> SemanticIndex | None:
         with self._lock:
             return self._indexes.get((owner_id, note_id))
+
+    def get_ready_chunks_for_owner(self, owner_id: UUID) -> list[SemanticChunk]:
+        with self._lock:
+            ready: list[SemanticChunk] = []
+            for (index_owner_id, _), index in self._indexes.items():
+                if (
+                    index_owner_id != owner_id
+                    or index.status != "ready"
+                    or index.indexed_content_version != index.content_version
+                ):
+                    continue
+                ready.extend(
+                    chunk
+                    for chunk in self._chunks.get((owner_id, index.note_id), [])
+                    if chunk.owner_id == owner_id
+                    and chunk.content_version == index.content_version
+                )
+            return sorted(ready, key=lambda chunk: (str(chunk.note_id), chunk.chunk_index))
 
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> None:
         key = (owner_id, note_id)
@@ -439,6 +459,55 @@ class PostgresSemanticIndexStore:
                 row = cursor.fetchone()
         return None if row is None else self._row_to_semantic_index(row)
 
+    @staticmethod
+    def _row_to_semantic_chunk(row: tuple[object, ...]) -> SemanticChunk:
+        raw_embedding = row[8]
+        if isinstance(raw_embedding, str):
+            value = raw_embedding.strip()
+            values = value[1:-1].split(",") if value.startswith("[") and value.endswith("]") else []
+        elif isinstance(raw_embedding, Sequence) and not isinstance(
+            raw_embedding, (bytes, bytearray)
+        ):
+            values = list(raw_embedding)
+        else:
+            values = []
+        try:
+            embedding = tuple(float(value) for value in values)
+        except (TypeError, ValueError, OverflowError):
+            embedding = ()
+        return SemanticChunk(
+            note_id=UUID(str(row[0])),
+            owner_id=UUID(str(row[1])),
+            content_version=int(row[2]),
+            chunk_index=int(row[3]),
+            title=str(row[4]),
+            text=str(row[5]),
+            source_start=int(row[6]),
+            source_end=int(row[7]),
+            embedding=embedding,
+        )
+
+    def get_ready_chunks_for_owner(self, owner_id: UUID) -> list[SemanticChunk]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT c.note_id, c.user_id, c.content_version, c.chunk_index,
+                           c.title, c.text, c.source_start, c.source_end, c.embedding::text
+                    FROM app_semantic_chunks c
+                    JOIN app_semantic_indexes i
+                      ON i.note_id = c.note_id AND i.user_id = c.user_id
+                    WHERE c.user_id = %s
+                      AND i.status = 'ready'
+                      AND i.indexed_content_version = i.content_version
+                      AND c.content_version = i.content_version
+                    ORDER BY c.note_id ASC, c.chunk_index ASC
+                    """,
+                    (owner_id,),
+                )
+                rows = cursor.fetchall()
+        return [self._row_to_semantic_chunk(row) for row in rows]
+
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -635,7 +704,7 @@ def _vector_literal(vector: Sequence[float]) -> str:
     return "[" + ",".join(format(value, ".17g") for value in vector) + "]"
 
 
-def _embedding_from_result(
+def embedding_vector_from_result(
     result: AIResult,
     *,
     expected_dimension: int | None,
@@ -701,7 +770,7 @@ class SemanticIndexWorker:
                 _split_body_into_chunks(job.body)
             ):
                 result = adapter.invoke({"text": text})
-                vector, category, recovery = _embedding_from_result(
+                vector, category, recovery = embedding_vector_from_result(
                     result, expected_dimension=expected_dimension
                 )
                 if vector is None:

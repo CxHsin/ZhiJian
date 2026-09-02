@@ -44,6 +44,7 @@ import {
   type OrganizationItem,
   type ReadyResponse,
   type RuntimeResponse,
+  type RetrievalMetadata,
   type SemanticIndex,
   type User,
 } from "./api";
@@ -515,6 +516,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [retrieval, setRetrieval] = useState<RetrievalMetadata | null>(null);
   const [semanticIndex, setSemanticIndex] = useState<SemanticIndex | null>(null);
 
   useEffect(() => {
@@ -544,7 +546,10 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       tag_ids: filterTagIds,
     })
       .then((response) => {
-        if (active) setNotes(response.items);
+        if (active) {
+          setNotes(response.items);
+          setRetrieval(response.retrieval ?? null);
+        }
       })
       .catch((loadError) => {
         if (active) setError(errorMessage(loadError));
@@ -624,6 +629,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
         tag_ids: filterTagIds,
       });
       setNotes(refreshed.items);
+      setRetrieval(refreshed.retrieval ?? null);
       setEditingId(saved.id);
       setTitle(saved.title);
       setBody(saved.body);
@@ -901,6 +907,14 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
             </div>
           </form>
           <span className="label">{searchQuery || filterCategoryId || filterTagIds.length > 0 ? "检索结果" : "我的笔记"}（{notes.length}）</span>
+          {retrieval && (
+            <div className={retrieval.degraded ? "test-result failure" : "test-result success"}>
+              <strong>
+                检索方式：{retrieval.mode === "hybrid" ? "混合" : retrieval.mode === "semantic" ? "语义" : "关键词"}
+              </strong>
+              {retrieval.message && <p>{retrieval.message}</p>}
+            </div>
+          )}
           {notes.length === 0 ? (
             <p className="muted empty-note-list">还没有正式笔记。</p>
           ) : (
@@ -915,7 +929,11 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
                 <span>{new Date(note.updated_at).toLocaleString("zh-CN")}</span>
                 <span className="note-organization" title={[note.category?.name ?? "未分类", ...note.tags.map((tag) => tag.name)].join(" · ")}>{note.category?.name ?? "未分类"}{note.tags.length > 0 ? ` · ${note.tags.map((tag) => tag.name).join("、")}` : ""}</span>
                 {note.match && <span className="note-match">{note.match.explanation}</span>}
-                {note.evidence?.[0] && <span className="note-evidence">{note.evidence[0].snippet}</span>}
+                {note.evidence?.map((evidence, index) => (
+                  <span className="note-evidence" key={`${note.id}-evidence-${index}`}>
+                    {evidence.snippet}
+                  </span>
+                ))}
               </button>
             ))
           )}

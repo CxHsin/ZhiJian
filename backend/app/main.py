@@ -62,6 +62,7 @@ from .indexing import (
     SemanticIndexRetryNotAllowed,
     SemanticIndexStore,
     SemanticIndexWorker,
+    embedding_vector_from_result,
 )
 from .migrations import check_database
 from .notes import (
@@ -86,7 +87,14 @@ from .organization import (
 )
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
-from .search import KeywordSearchResult, evidence_snippet, search_notes
+from .search import (
+    KeywordSearchResult,
+    NoteSearchResult,
+    SearchOutcome,
+    evidence_snippet,
+    hybrid_search_notes,
+    search_notes,
+)
 from .service_config import (
     AIConfigStore,
     AIServiceConfigInput,
@@ -352,8 +360,23 @@ def create_app(
         note: FormalNote,
         *,
         search_result: KeywordSearchResult | None = None,
+        semantic_result: NoteSearchResult | None = None,
         include_semantic_index: bool = False,
     ) -> dict[str, object]:
+        def keyword_match_details(
+            query: str, match_count: int
+        ) -> tuple[dict[str, str], dict[str, str]]:
+            return (
+                {
+                    "title": note.title,
+                    "snippet": evidence_snippet(note, query),
+                },
+                {
+                    "source": "keyword",
+                    "explanation": f"正文包含关键词“{query}”，匹配 {match_count} 次",
+                },
+            )
+
         category = (
             app.state.category_store.get_for_owner(note.category_id, note.owner_id)
             if note.category_id is not None
@@ -392,19 +415,39 @@ def create_app(
             payload["latest_ocr_text"] = note.latest_ocr_text
             payload["latest_ocr_blocks"] = note.latest_ocr_blocks
         if search_result is not None:
-            payload["evidence"] = [
-                {
-                    "title": note.title,
-                    "snippet": evidence_snippet(note, search_result.query),
+            evidence, match = keyword_match_details(
+                search_result.query, search_result.match_count
+            )
+            payload["evidence"] = [evidence]
+            payload["match"] = match
+        if semantic_result is not None:
+            evidence: list[dict[str, str]] = []
+            keyword_match: dict[str, str] | None = None
+            if semantic_result.keyword_match_count > 0:
+                keyword_evidence, keyword_match = keyword_match_details(
+                    semantic_result.query, semantic_result.keyword_match_count
+                )
+                evidence.append(keyword_evidence)
+            if semantic_result.semantic_evidence is not None:
+                evidence.append(
+                    {
+                        "title": note.title,
+                        "snippet": semantic_result.semantic_evidence,
+                    }
+                )
+            payload["evidence"] = evidence
+            if semantic_result.source == "keyword":
+                payload["match"] = keyword_match
+            elif semantic_result.source == "semantic":
+                payload["match"] = {
+                    "source": "semantic",
+                    "explanation": "语义匹配正式笔记正文证据",
                 }
-            ]
-            payload["match"] = {
-                "source": "keyword",
-                "explanation": (
-                    f"正文包含关键词“{search_result.query}”，"
-                    f"匹配 {search_result.match_count} 次"
-                ),
-            }
+            else:
+                payload["match"] = {
+                    "source": "hybrid",
+                    "explanation": "关键词与语义共同匹配正式笔记正文证据",
+                }
         return payload
 
     def serialize_semantic_index(
@@ -466,6 +509,71 @@ def create_app(
             "chunk_count": index.chunk_count,
             "failure": failure,
             "updated_at": index.updated_at.isoformat() if index.updated_at else None,
+        }
+
+    def embedding_query_vector(
+        user_id: UUID, query: str
+    ) -> tuple[tuple[float, ...] | None, str | None]:
+        if settings.ai_runtime_mode != "offline_test":
+            configured = app.state.ai_config_store.get_service_config_for_connection_test(
+                user_id, "embedding"
+            )
+            if configured is None:
+                return None, "embedding_not_configured"
+            if app.state.ai_config_store.get_service_config(user_id, "embedding") is None:
+                return None, "embedding_unavailable"
+        adapters = build_adapters_for_user(
+            settings,
+            user_id,
+            app.state.ai_config_store,
+            offline_responses=offline_responses,
+            real_adapters=real_adapters,
+        )
+        try:
+            result = adapters["embedding"].invoke({"text": query})
+        except Exception:
+            return None, "embedding_unavailable"
+        config = app.state.ai_config_store.get_service_config(user_id, "embedding")
+        vector, category, _recovery = embedding_vector_from_result(
+            result,
+            expected_dimension=config.dimension if config is not None else None,
+        )
+        return vector, category
+
+    def semantic_index_reason(
+        notes: list[FormalNote], user_id: UUID
+    ) -> tuple[bool, str | None]:
+        statuses: list[str] = []
+        for note in notes:
+            index = app.state.semantic_index_store.get_for_owner(note.id, user_id)
+            if index is None:
+                statuses.append("unavailable")
+            elif index.status == "unavailable" and index.failure_category == "not_configured":
+                statuses.append("embedding_not_configured")
+            elif (
+                index.status == "ready"
+                and index.indexed_content_version != index.content_version
+            ):
+                statuses.append("invalid")
+            else:
+                statuses.append(index.status)
+        for status_name, reason in (
+            ("pending", "semantic_index_pending"),
+            ("failed", "semantic_index_failed"),
+            ("invalid", "semantic_index_invalid"),
+            ("embedding_not_configured", "embedding_not_configured"),
+            ("unavailable", "semantic_index_unavailable"),
+        ):
+            if status_name in statuses:
+                return True, reason
+        return False, None
+
+    def serialize_search_outcome(outcome: SearchOutcome) -> dict[str, object]:
+        return {
+            "mode": outcome.mode,
+            "degraded": outcome.degraded,
+            "incomplete": outcome.incomplete,
+            "message": outcome.message,
         }
 
     def resolve_organization(
@@ -718,22 +826,60 @@ def create_app(
         q: str | None = Query(default=None, max_length=200),
         category_id: UUID | None = Query(default=None),
         tag_ids: list[UUID] | None = Query(default=None),
-    ) -> dict[str, list[dict[str, object]]]:
+    ) -> dict[str, object]:
         _, tags = resolve_organization(user, category_id, tag_ids or [])
-        results = search_notes(
-            app.state.note_store.list_for_owner(user.id),
-            query=q,
+        notes = app.state.note_store.list_for_owner(user.id)
+        normalized_query = q.strip() if isinstance(q, str) else None
+        if not normalized_query:
+            results = search_notes(
+                notes,
+                query=None,
+                category_id=category_id,
+                tag_ids=[tag.id for tag in tags],
+            )
+            return {
+                "items": [serialize_note(note) for note in results],
+            }
+        filtered_notes = search_notes(
+            notes,
+            query=None,
             category_id=category_id,
             tag_ids=[tag.id for tag in tags],
         )
+        incomplete, index_reason = semantic_index_reason(filtered_notes, user.id)
+        ready_chunks = app.state.semantic_index_store.get_ready_chunks_for_owner(user.id)
+        if settings.ai_runtime_mode != "offline_test":
+            active_config = app.state.ai_config_store.get_service_config(user.id, "embedding")
+            if active_config is None:
+                ready_chunks = []
+                index_reason = index_reason or "embedding_unavailable"
+                incomplete = True
+        if incomplete:
+            ready_chunks = []
+        query_vector: tuple[float, ...] | None = None
+        reason = index_reason
+        if ready_chunks:
+            query_vector, embedding_reason = embedding_query_vector(user.id, normalized_query)
+            if embedding_reason is not None:
+                reason = embedding_reason
+                incomplete = True
+        elif reason is None:
+            reason = "semantic_index_unavailable"
+            incomplete = True
+        outcome = hybrid_search_notes(
+            filtered_notes,
+            ready_chunks,
+            query=normalized_query,
+            query_vector=query_vector,
+            incomplete=incomplete,
+            reason=reason,
+        )
         return {
             "items": [
-                serialize_note(
-                    result.note if isinstance(result, KeywordSearchResult) else result,
-                    search_result=result if isinstance(result, KeywordSearchResult) else None,
-                )
-                for result in results
-            ]
+                serialize_note(result.note, semantic_result=result)
+                for result in outcome.results
+            ],
+            "retrieval": serialize_search_outcome(outcome),
         }
 
     @app.get("/api/v1/notes/{note_id}", tags=["notes"])
