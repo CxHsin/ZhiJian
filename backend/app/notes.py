@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from threading import RLock
 from typing import Protocol
@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import Settings
 from .errors import PublicApiError
+from .organization import Category, Tag
 
 
 class NoteNotFound(PublicApiError):
@@ -26,6 +27,8 @@ class NoteInput(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=100_000)
+    category_id: UUID | None = None
+    tag_ids: list[UUID] = Field(default_factory=list)
     @field_validator("title")
     @classmethod
     def normalize_title(cls, value: str) -> str:
@@ -39,6 +42,13 @@ class NoteInput(BaseModel):
     def require_body_content(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("body cannot be blank")
+        return value
+
+    @field_validator("tag_ids")
+    @classmethod
+    def require_unique_tags(cls, value: list[UUID]) -> list[UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("tag_ids must not contain duplicates")
         return value
 
 
@@ -71,20 +81,40 @@ class FormalNote:
     source_image_sha256: str | None = None
     latest_ocr_text: str | None = None
     latest_ocr_blocks: list[dict[str, object]] | None = None
+    category_id: UUID | None = None
+    tag_ids: list[UUID] = field(default_factory=list)
 
 
 class NoteStore(Protocol):
-    def create_for_owner(self, owner_id: UUID, payload: NoteInput) -> FormalNote: ...
+    def create_for_owner(
+        self,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+    ) -> FormalNote: ...
 
     def list_for_owner(self, owner_id: UUID) -> list[FormalNote]: ...
 
     def get_for_owner(self, note_id: UUID, owner_id: UUID) -> FormalNote | None: ...
 
     def update_for_owner(
-        self, note_id: UUID, owner_id: UUID, payload: NoteInput
+        self,
+        note_id: UUID,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+        organization_provided: bool = False,
     ) -> FormalNote | None: ...
 
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> bool: ...
+
+    def clear_category_for_owner(self, category_id: UUID, owner_id: UUID) -> None: ...
+
+    def remove_tag_for_owner(self, tag_id: UUID, owner_id: UUID) -> None: ...
 
 
 def _sort_notes(notes: list[FormalNote]) -> list[FormalNote]:
@@ -103,7 +133,14 @@ class InMemoryNoteStore:
         self._lock = RLock()
         self._notes: dict[UUID, FormalNote] = {}
 
-    def create_for_owner(self, owner_id: UUID, payload: NoteInput) -> FormalNote:
+    def create_for_owner(
+        self,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+    ) -> FormalNote:
         now = datetime.now(UTC)
         note = FormalNote(
             uuid4(),
@@ -120,6 +157,8 @@ class InMemoryNoteStore:
             _optional_payload_value(payload, "source_image_sha256"),
             _optional_payload_value(payload, "latest_ocr_text"),
             _optional_payload_value(payload, "latest_ocr_blocks"),
+            category_id=category.id if category is not None else None,
+            tag_ids=[tag.id for tag in tags or []],
         )
         with self._lock:
             self._notes[note.id] = note
@@ -138,7 +177,14 @@ class InMemoryNoteStore:
             return note
 
     def update_for_owner(
-        self, note_id: UUID, owner_id: UUID, payload: NoteInput
+        self,
+        note_id: UUID,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+        organization_provided: bool = False,
     ) -> FormalNote | None:
         with self._lock:
             current = self._notes.get(note_id)
@@ -191,6 +237,14 @@ class InMemoryNoteStore:
                     if _optional_payload_value(payload, "latest_ocr_blocks") is not None
                     else current.latest_ocr_blocks
                 ),
+                category_id=(
+                    category.id if category is not None else None
+                ) if organization_provided else current.category_id,
+                tag_ids=(
+                    [tag.id for tag in tags or []]
+                    if organization_provided
+                    else current.tag_ids
+                ),
             )
             self._notes[note_id] = updated
             return updated
@@ -202,6 +256,24 @@ class InMemoryNoteStore:
                 return False
             del self._notes[note_id]
             return True
+
+    def clear_category_for_owner(self, category_id: UUID, owner_id: UUID) -> None:
+        with self._lock:
+            for note_id, current in self._notes.items():
+                if current.owner_id == owner_id and current.category_id == category_id:
+                    self._notes[note_id] = replace(
+                        current, category_id=None, updated_at=datetime.now(UTC)
+                    )
+
+    def remove_tag_for_owner(self, tag_id: UUID, owner_id: UUID) -> None:
+        with self._lock:
+            for note_id, current in self._notes.items():
+                if current.owner_id == owner_id and tag_id in current.tag_ids:
+                    self._notes[note_id] = replace(
+                        current,
+                        tag_ids=[item for item in current.tag_ids if item != tag_id],
+                        updated_at=datetime.now(UTC),
+                    )
 
 
 class PostgresNoteStore:
@@ -237,6 +309,8 @@ class PostgresNoteStore:
             source_image_sha256=str(row[11]) if row[11] is not None else None,
             latest_ocr_text=str(row[12]) if row[12] is not None else None,
             latest_ocr_blocks=row[13],
+            category_id=UUID(str(row[14])) if row[14] is not None else None,
+            tag_ids=[UUID(str(value)) for value in (row[15] or [])],
         )
 
     @staticmethod
@@ -245,11 +319,21 @@ class PostgresNoteStore:
             SELECT id, user_id, title, body, created_at, updated_at,
                    source_image_id, source_image_storage_key, source_image_filename,
                    source_image_content_type, source_image_size, source_image_sha256,
-                   latest_ocr_text, latest_ocr_blocks
+                   latest_ocr_text, latest_ocr_blocks, category_id,
+                   ARRAY(SELECT tag_id FROM app_note_tags nt
+                         WHERE nt.note_id = app_formal_notes.id
+                         ORDER BY nt.position ASC, nt.tag_id ASC)
             FROM app_formal_notes
         """
 
-    def create_for_owner(self, owner_id: UUID, payload: NoteInput) -> FormalNote:
+    def create_for_owner(
+        self,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+    ) -> FormalNote:
         note_id = uuid4()
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -258,12 +342,17 @@ class PostgresNoteStore:
                     INSERT INTO app_formal_notes
                         (id, user_id, title, body, source_image_id, source_image_storage_key,
                          source_image_filename, source_image_content_type, source_image_size,
-                         source_image_sha256, latest_ocr_text, latest_ocr_blocks)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                         source_image_sha256, latest_ocr_text, latest_ocr_blocks, category_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     RETURNING id, user_id, title, body, created_at, updated_at,
                               source_image_id, source_image_storage_key, source_image_filename,
                               source_image_content_type, source_image_size, source_image_sha256,
-                              latest_ocr_text, latest_ocr_blocks
+                              latest_ocr_text, latest_ocr_blocks, category_id,
+                              ARRAY(
+                                  SELECT tag_id FROM app_note_tags nt
+                                  WHERE nt.note_id = app_formal_notes.id
+                                  ORDER BY nt.position ASC, nt.tag_id ASC
+                              )
                     """,
                     (
                         note_id,
@@ -278,7 +367,14 @@ class PostgresNoteStore:
                         _optional_payload_value(payload, "source_image_sha256"),
                         _optional_payload_value(payload, "latest_ocr_text"),
                         _jsonb(_optional_payload_value(payload, "latest_ocr_blocks")),
+                        category.id if category is not None else None,
                     ),
+                )
+                cursor.fetchone()
+                self._replace_tags(cursor, note_id, owner_id, tags or [])
+                cursor.execute(
+                    self._select() + " WHERE id = %s AND user_id = %s",
+                    (note_id, owner_id),
                 )
                 return self._note(cursor.fetchone())
 
@@ -306,7 +402,14 @@ class PostgresNoteStore:
         return None if row is None else self._note(row)
 
     def update_for_owner(
-        self, note_id: UUID, owner_id: UUID, payload: NoteInput
+        self,
+        note_id: UUID,
+        owner_id: UUID,
+        payload: NoteInput,
+        *,
+        category: Category | None = None,
+        tags: list[Tag] | None = None,
+        organization_provided: bool = False,
     ) -> FormalNote | None:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -322,12 +425,18 @@ class PostgresNoteStore:
                         source_image_sha256 = COALESCE(%s, source_image_sha256),
                         latest_ocr_text = COALESCE(%s, latest_ocr_text),
                         latest_ocr_blocks = COALESCE(%s, latest_ocr_blocks),
+                        category_id = CASE WHEN %s THEN %s ELSE category_id END,
                         updated_at = now()
                     WHERE id = %s AND user_id = %s
                     RETURNING id, user_id, title, body, created_at, updated_at,
                               source_image_id, source_image_storage_key, source_image_filename,
                               source_image_content_type, source_image_size, source_image_sha256,
-                              latest_ocr_text, latest_ocr_blocks
+                              latest_ocr_text, latest_ocr_blocks, category_id,
+                              ARRAY(
+                                  SELECT tag_id FROM app_note_tags nt
+                                  WHERE nt.note_id = app_formal_notes.id
+                                  ORDER BY nt.position ASC, nt.tag_id ASC
+                              )
                     """,
                     (
                         payload.title,
@@ -340,11 +449,20 @@ class PostgresNoteStore:
                         _optional_payload_value(payload, "source_image_sha256"),
                         _optional_payload_value(payload, "latest_ocr_text"),
                         _jsonb(_optional_payload_value(payload, "latest_ocr_blocks")),
+                        organization_provided,
+                        category.id if category is not None else None,
                         note_id,
                         owner_id,
                     ),
                 )
                 row = cursor.fetchone()
+                if row is not None and organization_provided:
+                    self._replace_tags(cursor, note_id, owner_id, tags or [])
+                    cursor.execute(
+                        self._select() + " WHERE id = %s AND user_id = %s",
+                        (note_id, owner_id),
+                    )
+                    row = cursor.fetchone()
         return None if row is None else self._note(row)
 
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> bool:
@@ -359,6 +477,39 @@ class PostgresNoteStore:
                     (note_id, owner_id),
                 )
                 return cursor.fetchone() is not None
+
+    @staticmethod
+    def _replace_tags(cursor, note_id: UUID, owner_id: UUID, tags: list[Tag]) -> None:
+        cursor.execute(
+            "DELETE FROM app_note_tags WHERE note_id = %s AND user_id = %s",
+            (note_id, owner_id),
+        )
+        if tags:
+            cursor.executemany(
+                "INSERT INTO app_note_tags (note_id, user_id, tag_id, position) "
+                "VALUES (%s, %s, %s, %s)",
+                [
+                    (note_id, owner_id, tag.id, position)
+                    for position, tag in enumerate(tags)
+                ],
+            )
+
+    def clear_category_for_owner(self, category_id: UUID, owner_id: UUID) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE app_formal_notes SET category_id = NULL, updated_at = now() "
+                    "WHERE category_id = %s AND user_id = %s",
+                    (category_id, owner_id),
+                )
+
+    def remove_tag_for_owner(self, tag_id: UUID, owner_id: UUID) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM app_note_tags WHERE tag_id = %s AND user_id = %s",
+                    (tag_id, owner_id),
+                )
 
 
 def _jsonb(value: object) -> object:

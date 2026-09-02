@@ -3,9 +3,15 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   ApiError,
   createNote,
+  createCategory,
+  createTag,
   deleteNote,
+  deleteCategory,
+  deleteTag,
   deleteAIConfiguration,
   getNotes,
+  getCategories,
+  getTags,
   getNoteDrafts,
   getAICapabilities,
   getAIServiceAdapters,
@@ -22,6 +28,8 @@ import {
   updateNoteDraft,
   uploadNoteDraft,
   updateNote,
+  updateCategory,
+  updateTag,
   type AIConnectionTestResult,
   type AIConfiguration,
   type AIConfigurationInput,
@@ -31,6 +39,7 @@ import {
   type FormalNote,
   type NoteInput,
   type NoteDraft,
+  type OrganizationItem,
   type ReadyResponse,
   type RuntimeResponse,
   type User,
@@ -482,9 +491,20 @@ function ImageDraftPanel({ token, onFormalized }: { token: string; onFormalized:
 
 function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }) {
   const [notes, setNotes] = useState<FormalNote[]>([]);
+  const [categories, setCategories] = useState<OrganizationItem[]>([]);
+  const [tags, setTags] = useState<OrganizationItem[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [categoryId, setCategoryId] = useState<string>("");
+  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newTagName, setNewTagName] = useState("");
+  const [renaming, setRenaming] = useState<{
+    type: "category" | "tag";
+    id: string;
+    name: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -504,10 +524,28 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     };
   }, [token, refreshKey]);
 
+  useEffect(() => {
+    let active = true;
+    Promise.all([getCategories(token), getTags(token)])
+      .then(([categoryResponse, tagResponse]) => {
+        if (!active) return;
+        setCategories(categoryResponse.items);
+        setTags(tagResponse.items);
+      })
+      .catch((loadError) => {
+        if (active) setError(errorMessage(loadError));
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, refreshKey]);
+
   const clearEditor = () => {
     setEditingId(null);
     setTitle("");
     setBody("");
+    setCategoryId("");
+    setTagIds([]);
     setMessage(null);
     setError(null);
   };
@@ -516,6 +554,8 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setEditingId(note.id);
     setTitle(note.title);
     setBody(note.body);
+    setCategoryId(note.category?.id ?? "");
+    setTagIds(note.tags.map((tag) => tag.id));
     setMessage(null);
     setError(null);
   };
@@ -525,7 +565,12 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setBusy(true);
     setError(null);
     setMessage(null);
-    const input: NoteInput = { title, body };
+    const input: NoteInput = {
+      title,
+      body,
+      category_id: categoryId || null,
+      tag_ids: tagIds,
+    };
     try {
       const saved = editingId
         ? await updateNote(token, editingId, input)
@@ -537,9 +582,121 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       setEditingId(saved.id);
       setTitle(saved.title);
       setBody(saved.body);
+      setCategoryId(saved.category?.id ?? "");
+      setTagIds(saved.tags.map((tag) => tag.id));
       setMessage(editingId ? "正式笔记已更新" : "正式笔记已保存");
     } catch (saveError) {
       setError(errorMessage(saveError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addCategory = async () => {
+    if (!newCategoryName.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const created = await createCategory(token, newCategoryName);
+      setCategories((current) => [...current, created]);
+      setCategoryId(created.id);
+      setNewCategoryName("");
+      setMessage("分类已创建");
+    } catch (createError) {
+      setError(errorMessage(createError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addTag = async () => {
+    if (!newTagName.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const created = await createTag(token, newTagName);
+      setTags((current) => [...current, created]);
+      setTagIds((current) => [...current, created.id]);
+      setNewTagName("");
+      setMessage("标签已创建");
+    } catch (createError) {
+      setError(errorMessage(createError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveRename = async () => {
+    if (!renaming || !renaming.name.trim() || busy) return;
+    const target = renaming;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = target.type === "category"
+        ? await updateCategory(token, target.id, target.name)
+        : await updateTag(token, target.id, target.name);
+      if (target.type === "category") {
+        setCategories((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setNotes((current) => current.map((note) => (
+          note.category?.id === updated.id ? { ...note, category: updated } : note
+        )));
+      } else {
+        setTags((current) => current.map((item) => item.id === updated.id ? updated : item));
+        setNotes((current) => current.map((note) => ({
+          ...note,
+          tags: note.tags.map((tag) => tag.id === updated.id ? updated : tag),
+        })));
+      }
+      setRenaming(null);
+      setMessage(`${target.type === "category" ? "分类" : "标签"}已重命名`);
+    } catch (renameError) {
+      setError(errorMessage(renameError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeCategory = async (category: OrganizationItem) => {
+    if (busy || !window.confirm(`确定删除分类“${category.name}”吗？关联笔记将变为未分类。`)) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await deleteCategory(token, category.id);
+      setCategories((current) => current.filter((item) => item.id !== category.id));
+      setNotes((current) => current.map((note) => (
+        note.category?.id === category.id ? { ...note, category: null } : note
+      )));
+      if (categoryId === category.id) setCategoryId("");
+      if (renaming?.id === category.id) setRenaming(null);
+      setMessage("分类已删除，关联笔记已移入未分类");
+    } catch (deleteError) {
+      setError(errorMessage(deleteError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeTag = async (tag: OrganizationItem) => {
+    if (busy || !window.confirm(`确定删除标签“${tag.name}”吗？这只会解除笔记关联。`)) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await deleteTag(token, tag.id);
+      setTags((current) => current.filter((item) => item.id !== tag.id));
+      setTagIds((current) => current.filter((id) => id !== tag.id));
+      setNotes((current) => current.map((note) => ({
+        ...note,
+        tags: note.tags.filter((item) => item.id !== tag.id),
+      })));
+      if (renaming?.id === tag.id) setRenaming(null);
+      setMessage("标签已删除，关联已解除");
+    } catch (deleteError) {
+      setError(errorMessage(deleteError));
     } finally {
       setBusy(false);
     }
@@ -572,6 +729,80 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
         </div>
         <button type="button" className="secondary" onClick={clearEditor} disabled={busy}>新建笔记</button>
       </div>
+      <div className="organization-manager">
+        <div className="organization-manager-heading">
+          <div>
+            <span className="label">分类与标签</span>
+            <p>组织正式笔记；删除组织信息不会删除笔记或正文。</p>
+          </div>
+        </div>
+        <div className="organization-manager-grid">
+          <div className="organization-manager-column">
+            <span className="field-label">分类</span>
+            {categories.length === 0 ? <p className="muted">暂无分类</p> : categories.map((category) => (
+              <div className="organization-item" key={category.id}>
+                {renaming?.type === "category" && renaming.id === category.id ? (
+                  <div className="organization-rename">
+                    <input
+                      aria-label="分类名称"
+                      value={renaming.name}
+                      onChange={(event) => setRenaming({ ...renaming, name: event.target.value })}
+                      autoFocus
+                    />
+                    <div className="organization-item-actions">
+                      <button type="button" onClick={saveRename} disabled={busy}>保存</button>
+                      <button type="button" className="secondary" onClick={() => setRenaming(null)} disabled={busy}>取消</button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="organization-item-name">{category.name}</span>
+                    <div className="organization-item-actions">
+                      <button type="button" className="secondary compact" onClick={() => setRenaming({ type: "category", id: category.id, name: category.name })} disabled={busy}>重命名</button>
+                      <button type="button" className="danger compact" onClick={() => removeCategory(category)} disabled={busy}>删除</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="organization-manager-column">
+            <span className="field-label">标签</span>
+            {tags.length === 0 ? <p className="muted">暂无标签</p> : tags.map((tag) => (
+              <div className="organization-item" key={tag.id}>
+                {renaming?.type === "tag" && renaming.id === tag.id ? (
+                  <div className="organization-rename">
+                    <input
+                      aria-label="标签名称"
+                      value={renaming.name}
+                      onChange={(event) => setRenaming({ ...renaming, name: event.target.value })}
+                      autoFocus
+                    />
+                    <div className="organization-item-actions">
+                      <button type="button" onClick={saveRename} disabled={busy}>保存</button>
+                      <button type="button" className="secondary" onClick={() => setRenaming(null)} disabled={busy}>取消</button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <span className="organization-item-name">{tag.name}</span>
+                    <div className="organization-item-actions">
+                      <button type="button" className="secondary compact" onClick={() => setRenaming({ type: "tag", id: tag.id, name: tag.name })} disabled={busy}>重命名</button>
+                      <button type="button" className="danger compact" onClick={() => removeTag(tag)} disabled={busy}>删除</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="organization-create">
+          <input aria-label="新建分类名称" value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} placeholder="新建分类" />
+          <button type="button" className="secondary" onClick={addCategory} disabled={busy}>添加分类</button>
+          <input aria-label="新建标签名称" value={newTagName} onChange={(event) => setNewTagName(event.target.value)} placeholder="新建标签" />
+          <button type="button" className="secondary" onClick={addTag} disabled={busy}>添加标签</button>
+        </div>
+      </div>
       <div className="notes-layout">
         <aside className="note-list" aria-label="正式笔记列表">
           <span className="label">我的笔记（{notes.length}）</span>
@@ -587,6 +818,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               >
                 <strong>{note.title}</strong>
                 <span>{new Date(note.updated_at).toLocaleString("zh-CN")}</span>
+                <span className="note-organization" title={[note.category?.name ?? "未分类", ...note.tags.map((tag) => tag.name)].join(" · ")}>{note.category?.name ?? "未分类"}{note.tags.length > 0 ? ` · ${note.tags.map((tag) => tag.name).join("、")}` : ""}</span>
               </button>
             ))
           )}
@@ -620,6 +852,30 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               required
             />
           </label>
+          <div className="field-grid organization-fields">
+            <label>
+              分类
+              <select value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+                <option value="">未分类</option>
+                {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+              </select>
+            </label>
+            <div>
+              <span className="field-label">标签</span>
+              <div className="tag-options">
+                {tags.length === 0 ? <span className="muted">暂无标签</span> : tags.map((tag) => (
+                  <label className="tag-option" key={tag.id}>
+                    <input
+                      type="checkbox"
+                      checked={tagIds.includes(tag.id)}
+                      onChange={(event) => setTagIds((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))}
+                    />
+                    {tag.name}
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
           {message && <p className="form-success">{message}</p>}
           {error && <p className="form-error">{error}</p>}
           <div className="actions">

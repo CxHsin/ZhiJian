@@ -54,9 +54,18 @@ export type FormalNote = {
   body: string;
   created_at: string;
   updated_at: string;
+  category: OrganizationItem | null;
+  tags: OrganizationItem[];
   image?: ImageMetadata;
   latest_ocr_text?: string | null;
   latest_ocr_blocks?: Array<Record<string, unknown>> | null;
+};
+
+export type OrganizationItem = {
+  id: string;
+  name: string;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type ImageMetadata = {
@@ -93,6 +102,8 @@ export type NoteDraft = {
 export type NoteInput = {
   title: string;
   body: string;
+  category_id?: string | null;
+  tag_ids?: string[];
 };
 
 export type AIConfiguration = {
@@ -249,6 +260,64 @@ export const updateNote = (
 
 export const deleteNote = (token: string, noteId: string): Promise<void> =>
   requestJson<void>(`/notes/${noteId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getCategories = (token: string): Promise<{ items: OrganizationItem[] }> =>
+  requestJson<{ items: OrganizationItem[] }>("/categories", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const createCategory = (token: string, name: string): Promise<OrganizationItem> =>
+  requestJson<OrganizationItem>("/categories", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name }),
+  });
+
+export const updateCategory = (
+  token: string,
+  categoryId: string,
+  name: string,
+): Promise<OrganizationItem> =>
+  requestJson<OrganizationItem>(`/categories/${categoryId}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name }),
+  });
+
+export const deleteCategory = (token: string, categoryId: string): Promise<void> =>
+  requestJson<void>(`/categories/${categoryId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getTags = (token: string): Promise<{ items: OrganizationItem[] }> =>
+  requestJson<{ items: OrganizationItem[] }>("/tags", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const createTag = (token: string, name: string): Promise<OrganizationItem> =>
+  requestJson<OrganizationItem>("/tags", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name }),
+  });
+
+export const updateTag = (
+  token: string,
+  tagId: string,
+  name: string,
+): Promise<OrganizationItem> =>
+  requestJson<OrganizationItem>(`/tags/${tagId}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ name }),
+  });
+
+export const deleteTag = (token: string, tagId: string): Promise<void> =>
+  requestJson<void>(`/tags/${tagId}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });

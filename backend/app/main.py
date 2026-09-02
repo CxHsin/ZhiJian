@@ -65,6 +65,17 @@ from .notes import (
     PostgresNoteStore,
     StoredNoteInput,
 )
+from .organization import (
+    Category,
+    CategoryNotFound,
+    CategoryStore,
+    InMemoryOrganizationStore,
+    OrganizationNameInput,
+    PostgresOrganizationStore,
+    Tag,
+    TagNotFound,
+    TagStore,
+)
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
 from .service_config import (
@@ -128,6 +139,8 @@ def create_app(
     real_adapters: Mapping[Capability, AIAdapter] | None = None,
     auth_store: AuthStore | None = None,
     note_store: NoteStore | None = None,
+    category_store: CategoryStore | None = None,
+    tag_store: TagStore | None = None,
     draft_store: DraftStore | None = None,
     image_storage: ImageStorage | None = None,
     owned_resource_store: OwnedResourceStore | None = None,
@@ -163,6 +176,13 @@ def create_app(
     app.state.note_store = note_store or (
         InMemoryNoteStore() if settings.app_env == "test" else PostgresNoteStore(settings)
     )
+    organization = (
+        InMemoryOrganizationStore()
+        if settings.app_env == "test"
+        else PostgresOrganizationStore(settings)
+    )
+    app.state.category_store = category_store or organization.categories
+    app.state.tag_store = tag_store or organization.tags
     app.state.draft_store = draft_store or (
         InMemoryDraftStore() if settings.app_env == "test" else PostgresDraftStore(settings)
     )
@@ -277,13 +297,45 @@ def create_app(
     async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
         return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
 
+    def serialize_category(category: Category) -> dict[str, object]:
+        return {
+            "id": str(category.id),
+            "name": category.name,
+            "created_at": category.created_at.isoformat(),
+            "updated_at": category.updated_at.isoformat(),
+        }
+
+    def serialize_tag(tag: Tag) -> dict[str, object]:
+        return {
+            "id": str(tag.id),
+            "name": tag.name,
+            "created_at": tag.created_at.isoformat(),
+            "updated_at": tag.updated_at.isoformat(),
+        }
+
     def serialize_note(note: FormalNote) -> dict[str, object]:
+        category = (
+            app.state.category_store.get_for_owner(note.category_id, note.owner_id)
+            if note.category_id is not None
+            else None
+        )
+        tags = [
+            tag
+            for tag_id in note.tag_ids
+            if (tag := app.state.tag_store.get_for_owner(tag_id, note.owner_id)) is not None
+        ]
         payload: dict[str, object] = {
             "id": str(note.id),
             "title": note.title,
             "body": note.body,
             "created_at": note.created_at.isoformat(),
             "updated_at": note.updated_at.isoformat(),
+            "category": (
+                {"id": str(category.id), "name": category.name}
+                if category is not None
+                else None
+            ),
+            "tags": [{"id": str(tag.id), "name": tag.name} for tag in tags],
         }
         if note.source_image_id is not None:
             payload["image"] = {
@@ -297,6 +349,24 @@ def create_app(
             payload["latest_ocr_text"] = note.latest_ocr_text
             payload["latest_ocr_blocks"] = note.latest_ocr_blocks
         return payload
+
+    def resolve_organization(
+        user: UserRecord, category_id: UUID | None, tag_ids: list[UUID]
+    ) -> tuple[Category | None, list[Tag]]:
+        category = (
+            app.state.category_store.get_for_owner(category_id, user.id)
+            if category_id is not None
+            else None
+        )
+        if category_id is not None and category is None:
+            raise CategoryNotFound()
+        tags: list[Tag] = []
+        for tag_id in tag_ids:
+            tag = app.state.tag_store.get_for_owner(tag_id, user.id)
+            if tag is None:
+                raise TagNotFound()
+            tags.append(tag)
+        return category, tags
 
     def serialize_ocr(attempt) -> dict[str, object] | None:
         if attempt is None:
@@ -479,6 +549,9 @@ def create_app(
         title = payload.title if payload and payload.title is not None else draft.title
         body = payload.body if payload and payload.body is not None else draft.review_body
         latest_successful_ocr = app.state.draft_store.latest_successful_ocr(draft_id, user.id)
+        category_id = payload.category_id if payload is not None else None
+        tag_ids = list(payload.tag_ids or []) if payload is not None else []
+        category, tags = resolve_organization(user, category_id, tag_ids)
         note = app.state.note_store.create_for_owner(
             user.id,
             StoredNoteInput(
@@ -494,6 +567,8 @@ def create_app(
                     latest_successful_ocr.blocks if latest_successful_ocr else None
                 ),
             ),
+            category=category,
+            tags=tags,
         )
         marked = app.state.draft_store.mark_formalized(draft_id, user.id, note.id)
         if marked is None:
@@ -511,7 +586,10 @@ def create_app(
         payload: NoteInput,
         user: UserRecord = Depends(current_user),
     ) -> dict[str, object]:
-        note = app.state.note_store.create_for_owner(user.id, payload)
+        category, tags = resolve_organization(user, payload.category_id, payload.tag_ids)
+        note = app.state.note_store.create_for_owner(
+            user.id, payload, category=category, tags=tags
+        )
         return serialize_note(note)
 
     @app.get("/api/v1/notes", tags=["notes"])
@@ -525,7 +603,7 @@ def create_app(
     async def get_note(
         note_id: UUID,
         user: UserRecord = Depends(current_user),
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         return serialize_note(require_note(note_id, user))
 
     @app.put("/api/v1/notes/{note_id}", tags=["notes"])
@@ -533,9 +611,23 @@ def create_app(
         note_id: UUID,
         payload: NoteInput,
         user: UserRecord = Depends(current_user),
-    ) -> dict[str, str]:
-        require_note(note_id, user)
-        updated = app.state.note_store.update_for_owner(note_id, user.id, payload)
+    ) -> dict[str, object]:
+        current = require_note(note_id, user)
+        category_id = (
+            payload.category_id
+            if "category_id" in payload.model_fields_set
+            else current.category_id
+        )
+        tag_ids = payload.tag_ids if "tag_ids" in payload.model_fields_set else current.tag_ids
+        category, tags = resolve_organization(user, category_id, tag_ids)
+        updated = app.state.note_store.update_for_owner(
+            note_id,
+            user.id,
+            payload,
+            category=category,
+            tags=tags,
+            organization_provided=True,
+        )
         if updated is None:
             raise NoteNotFound()
         return serialize_note(updated)
@@ -556,6 +648,109 @@ def create_app(
         if draft is not None:
             app.state.draft_store.delete_for_owner(draft.id, user.id)
             app.state.image_storage.delete_for_owner(user.id, draft.image)
+
+    def require_category(category_id: UUID, user: UserRecord) -> Category:
+        category = app.state.category_store.get_for_owner(category_id, user.id)
+        if category is None:
+            raise CategoryNotFound()
+        return category
+
+    def require_tag(tag_id: UUID, user: UserRecord) -> Tag:
+        tag = app.state.tag_store.get_for_owner(tag_id, user.id)
+        if tag is None:
+            raise TagNotFound()
+        return tag
+
+    @app.post("/api/v1/categories", tags=["categories"], status_code=status.HTTP_201_CREATED)
+    async def create_category(
+        payload: OrganizationNameInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        return serialize_category(
+            app.state.category_store.create_for_owner(user.id, payload.name)
+        )
+
+    @app.get("/api/v1/categories", tags=["categories"])
+    async def list_categories(user: UserRecord = Depends(current_user)) -> dict[str, object]:
+        return {
+            "items": [
+                serialize_category(category)
+                for category in app.state.category_store.list_for_owner(user.id)
+            ]
+        }
+
+    @app.get("/api/v1/categories/{category_id}", tags=["categories"])
+    async def get_category(
+        category_id: UUID, user: UserRecord = Depends(current_user)
+    ) -> dict[str, object]:
+        return serialize_category(require_category(category_id, user))
+
+    @app.put("/api/v1/categories/{category_id}", tags=["categories"])
+    async def update_category(
+        category_id: UUID,
+        payload: OrganizationNameInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        require_category(category_id, user)
+        updated = app.state.category_store.update_for_owner(category_id, user.id, payload.name)
+        if updated is None:
+            raise CategoryNotFound()
+        return serialize_category(updated)
+
+    @app.delete(
+        "/api/v1/categories/{category_id}",
+        tags=["categories"],
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def delete_category(
+        category_id: UUID, user: UserRecord = Depends(current_user)
+    ) -> None:
+        require_category(category_id, user)
+        app.state.note_store.clear_category_for_owner(category_id, user.id)
+        if not app.state.category_store.delete_for_owner(category_id, user.id):
+            raise CategoryNotFound()
+
+    @app.post("/api/v1/tags", tags=["tags"], status_code=status.HTTP_201_CREATED)
+    async def create_tag(
+        payload: OrganizationNameInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        return serialize_tag(app.state.tag_store.create_for_owner(user.id, payload.name))
+
+    @app.get("/api/v1/tags", tags=["tags"])
+    async def list_tags(user: UserRecord = Depends(current_user)) -> dict[str, object]:
+        return {
+            "items": [
+                serialize_tag(tag) for tag in app.state.tag_store.list_for_owner(user.id)
+            ]
+        }
+
+    @app.get("/api/v1/tags/{tag_id}", tags=["tags"])
+    async def get_tag(tag_id: UUID, user: UserRecord = Depends(current_user)) -> dict[str, object]:
+        return serialize_tag(require_tag(tag_id, user))
+
+    @app.put("/api/v1/tags/{tag_id}", tags=["tags"])
+    async def update_tag(
+        tag_id: UUID,
+        payload: OrganizationNameInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        require_tag(tag_id, user)
+        updated = app.state.tag_store.update_for_owner(tag_id, user.id, payload.name)
+        if updated is None:
+            raise TagNotFound()
+        return serialize_tag(updated)
+
+    @app.delete(
+        "/api/v1/tags/{tag_id}",
+        tags=["tags"],
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def delete_tag(tag_id: UUID, user: UserRecord = Depends(current_user)) -> None:
+        require_tag(tag_id, user)
+        app.state.note_store.remove_tag_for_owner(tag_id, user.id)
+        if not app.state.tag_store.delete_for_owner(tag_id, user.id):
+            raise TagNotFound()
 
     @app.get("/api/v1/ai-configurations", tags=["ai-configurations"])
     async def list_ai_configurations(user: UserRecord = Depends(current_user)) -> JSONResponse:

@@ -50,6 +50,8 @@ def test_authenticated_user_can_create_list_read_edit_and_delete_a_formal_note(
         "id": note_id,
         "title": "读书笔记",
         "body": "这是用户确认保存的正文。",
+        "category": None,
+        "tags": [],
         "created_at": created.json()["created_at"],
         "updated_at": created.json()["updated_at"],
     }

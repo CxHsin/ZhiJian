@@ -78,6 +78,8 @@ class FormalizeInput(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=200)
     body: str | None = Field(default=None, max_length=100_000)
+    category_id: UUID | None = None
+    tag_ids: list[UUID] | None = None
 
     @model_validator(mode="after")
     def normalize_values(self) -> FormalizeInput:
@@ -88,6 +90,8 @@ class FormalizeInput(BaseModel):
             self.title = normalized
         if self.body is not None and not self.body.strip():
             raise ValueError("body cannot be blank")
+        if self.tag_ids is not None and len(self.tag_ids) != len(set(self.tag_ids)):
+            raise ValueError("tag_ids cannot contain duplicates")
         return self
 
 
