@@ -493,6 +493,10 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   const [notes, setNotes] = useState<FormalNote[]>([]);
   const [categories, setCategories] = useState<OrganizationItem[]>([]);
   const [tags, setTags] = useState<OrganizationItem[]>([]);
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterCategoryId, setFilterCategoryId] = useState("");
+  const [filterTagIds, setFilterTagIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -512,7 +516,11 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   useEffect(() => {
     let active = true;
     setError(null);
-    getNotes(token)
+    getNotes(token, {
+      q: searchQuery || undefined,
+      category_id: filterCategoryId || undefined,
+      tag_ids: filterTagIds,
+    })
       .then((response) => {
         if (active) setNotes(response.items);
       })
@@ -522,7 +530,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     return () => {
       active = false;
     };
-  }, [token, refreshKey]);
+  }, [token, refreshKey, searchQuery, filterCategoryId, filterTagIds]);
 
   useEffect(() => {
     let active = true;
@@ -550,6 +558,18 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setError(null);
   };
 
+  const submitSearch = (event: FormEvent) => {
+    event.preventDefault();
+    setSearchQuery(searchInput.trim());
+  };
+
+  const clearSearch = () => {
+    setSearchInput("");
+    setSearchQuery("");
+    setFilterCategoryId("");
+    setFilterTagIds([]);
+  };
+
   const editNote = (note: FormalNote) => {
     setEditingId(note.id);
     setTitle(note.title);
@@ -575,10 +595,12 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       const saved = editingId
         ? await updateNote(token, editingId, input)
         : await createNote(token, input);
-      setNotes((current) => {
-        const withoutSaved = current.filter((note) => note.id !== saved.id);
-        return [saved, ...withoutSaved];
+      const refreshed = await getNotes(token, {
+        q: searchQuery || undefined,
+        category_id: filterCategoryId || undefined,
+        tag_ids: filterTagIds,
       });
+      setNotes(refreshed.items);
       setEditingId(saved.id);
       setTitle(saved.title);
       setBody(saved.body);
@@ -805,7 +827,40 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       </div>
       <div className="notes-layout">
         <aside className="note-list" aria-label="正式笔记列表">
-          <span className="label">我的笔记（{notes.length}）</span>
+          <form className="note-search" onSubmit={submitSearch}>
+            <span className="field-label">关键词检索</span>
+            <input
+              aria-label="关键词检索"
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="只检索正式笔记正文"
+            />
+            <label>
+              分类筛选
+              <select value={filterCategoryId} onChange={(event) => setFilterCategoryId(event.target.value)}>
+                <option value="">全部分类</option>
+                {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+              </select>
+            </label>
+            <span className="field-label">标签筛选（全部匹配）</span>
+            <div className="tag-options search-tag-options">
+              {tags.length === 0 ? <span className="muted">暂无标签</span> : tags.map((tag) => (
+                <label className="tag-option" key={tag.id}>
+                  <input
+                    type="checkbox"
+                    checked={filterTagIds.includes(tag.id)}
+                    onChange={(event) => setFilterTagIds((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))}
+                  />
+                  {tag.name}
+                </label>
+              ))}
+            </div>
+            <div className="actions note-search-actions">
+              <button type="submit">检索</button>
+              <button type="button" className="secondary" onClick={clearSearch}>清除筛选</button>
+            </div>
+          </form>
+          <span className="label">{searchQuery || filterCategoryId || filterTagIds.length > 0 ? "检索结果" : "我的笔记"}（{notes.length}）</span>
           {notes.length === 0 ? (
             <p className="muted empty-note-list">还没有正式笔记。</p>
           ) : (
@@ -819,6 +874,8 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
                 <strong>{note.title}</strong>
                 <span>{new Date(note.updated_at).toLocaleString("zh-CN")}</span>
                 <span className="note-organization" title={[note.category?.name ?? "未分类", ...note.tags.map((tag) => tag.name)].join(" · ")}>{note.category?.name ?? "未分类"}{note.tags.length > 0 ? ` · ${note.tags.map((tag) => tag.name).join("、")}` : ""}</span>
+                {note.match && <span className="note-match">{note.match.explanation}</span>}
+                {note.evidence?.[0] && <span className="note-evidence">{note.evidence[0].snippet}</span>}
               </button>
             ))
           )}

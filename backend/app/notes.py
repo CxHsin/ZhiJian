@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import RLock
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -132,6 +132,14 @@ class InMemoryNoteStore:
     def __init__(self) -> None:
         self._lock = RLock()
         self._notes: dict[UUID, FormalNote] = {}
+        self._last_timestamp: datetime | None = None
+
+    def _next_timestamp(self) -> datetime:
+        now = datetime.now(UTC)
+        if self._last_timestamp is not None and now <= self._last_timestamp:
+            now = self._last_timestamp + timedelta(microseconds=1)
+        self._last_timestamp = now
+        return now
 
     def create_for_owner(
         self,
@@ -141,26 +149,26 @@ class InMemoryNoteStore:
         category: Category | None = None,
         tags: list[Tag] | None = None,
     ) -> FormalNote:
-        now = datetime.now(UTC)
-        note = FormalNote(
-            uuid4(),
-            owner_id,
-            payload.title,
-            payload.body,
-            now,
-            now,
-            _optional_payload_value(payload, "source_image_id"),
-            _optional_payload_value(payload, "source_image_storage_key"),
-            _optional_payload_value(payload, "source_image_filename"),
-            _optional_payload_value(payload, "source_image_content_type"),
-            _optional_payload_value(payload, "source_image_size"),
-            _optional_payload_value(payload, "source_image_sha256"),
-            _optional_payload_value(payload, "latest_ocr_text"),
-            _optional_payload_value(payload, "latest_ocr_blocks"),
-            category_id=category.id if category is not None else None,
-            tag_ids=[tag.id for tag in tags or []],
-        )
         with self._lock:
+            now = self._next_timestamp()
+            note = FormalNote(
+                uuid4(),
+                owner_id,
+                payload.title,
+                payload.body,
+                now,
+                now,
+                _optional_payload_value(payload, "source_image_id"),
+                _optional_payload_value(payload, "source_image_storage_key"),
+                _optional_payload_value(payload, "source_image_filename"),
+                _optional_payload_value(payload, "source_image_content_type"),
+                _optional_payload_value(payload, "source_image_size"),
+                _optional_payload_value(payload, "source_image_sha256"),
+                _optional_payload_value(payload, "latest_ocr_text"),
+                _optional_payload_value(payload, "latest_ocr_blocks"),
+                category_id=category.id if category is not None else None,
+                tag_ids=[tag.id for tag in tags or []],
+            )
             self._notes[note.id] = note
         return note
 
@@ -196,7 +204,7 @@ class InMemoryNoteStore:
                 title=payload.title,
                 body=payload.body,
                 created_at=current.created_at,
-                updated_at=datetime.now(UTC),
+                updated_at=self._next_timestamp(),
                 source_image_id=(
                     _optional_payload_value(payload, "source_image_id")
                     if _optional_payload_value(payload, "source_image_id") is not None
@@ -262,7 +270,7 @@ class InMemoryNoteStore:
             for note_id, current in self._notes.items():
                 if current.owner_id == owner_id and current.category_id == category_id:
                     self._notes[note_id] = replace(
-                        current, category_id=None, updated_at=datetime.now(UTC)
+                        current, category_id=None, updated_at=self._next_timestamp()
                     )
 
     def remove_tag_for_owner(self, tag_id: UUID, owner_id: UUID) -> None:
@@ -272,7 +280,7 @@ class InMemoryNoteStore:
                     self._notes[note_id] = replace(
                         current,
                         tag_ids=[item for item in current.tag_ids if item != tag_id],
-                        updated_at=datetime.now(UTC),
+                        updated_at=self._next_timestamp(),
                     )
 
 

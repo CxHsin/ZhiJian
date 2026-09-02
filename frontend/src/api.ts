@@ -56,9 +56,21 @@ export type FormalNote = {
   updated_at: string;
   category: OrganizationItem | null;
   tags: OrganizationItem[];
+  evidence?: KeywordEvidence[];
+  match?: KeywordMatch;
   image?: ImageMetadata;
   latest_ocr_text?: string | null;
   latest_ocr_blocks?: Array<Record<string, unknown>> | null;
+};
+
+export type KeywordEvidence = {
+  title: string;
+  snippet: string;
+};
+
+export type KeywordMatch = {
+  source: "keyword";
+  explanation: string;
 };
 
 export type OrganizationItem = {
@@ -235,10 +247,25 @@ export const login = (email: string, password: string): Promise<AuthResponse> =>
     body: JSON.stringify({ email, password }),
   });
 
-export const getNotes = (token: string): Promise<{ items: FormalNote[] }> =>
-  requestJson<{ items: FormalNote[] }>("/notes", {
+export type NoteSearchParams = {
+  q?: string;
+  category_id?: string;
+  tag_ids?: string[];
+};
+
+export const getNotes = (
+  token: string,
+  params: NoteSearchParams = {},
+): Promise<{ items: FormalNote[] }> => {
+  const search = new URLSearchParams();
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.category_id) search.set("category_id", params.category_id);
+  for (const tagId of params.tag_ids ?? []) search.append("tag_ids", tagId);
+  const suffix = search.toString() ? `?${search.toString()}` : "";
+  return requestJson<{ items: FormalNote[] }>(`/notes${suffix}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
+};
 
 export const createNote = (token: string, input: NoteInput): Promise<FormalNote> =>
   requestJson<FormalNote>("/notes", {

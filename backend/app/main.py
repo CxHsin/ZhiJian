@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, File, Header, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, Header, Query, Request, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -78,6 +78,7 @@ from .organization import (
 )
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
+from .search import KeywordSearchResult, evidence_snippet, search_notes
 from .service_config import (
     AIConfigStore,
     AIServiceConfigInput,
@@ -313,7 +314,9 @@ def create_app(
             "updated_at": tag.updated_at.isoformat(),
         }
 
-    def serialize_note(note: FormalNote) -> dict[str, object]:
+    def serialize_note(
+        note: FormalNote, *, search_result: KeywordSearchResult | None = None
+    ) -> dict[str, object]:
         category = (
             app.state.category_store.get_for_owner(note.category_id, note.owner_id)
             if note.category_id is not None
@@ -348,6 +351,20 @@ def create_app(
             }
             payload["latest_ocr_text"] = note.latest_ocr_text
             payload["latest_ocr_blocks"] = note.latest_ocr_blocks
+        if search_result is not None:
+            payload["evidence"] = [
+                {
+                    "title": note.title,
+                    "snippet": evidence_snippet(note, search_result.query),
+                }
+            ]
+            payload["match"] = {
+                "source": "keyword",
+                "explanation": (
+                    f"正文包含关键词“{search_result.query}”，"
+                    f"匹配 {search_result.match_count} 次"
+                ),
+            }
         return payload
 
     def resolve_organization(
@@ -595,9 +612,26 @@ def create_app(
     @app.get("/api/v1/notes", tags=["notes"])
     async def list_notes(
         user: UserRecord = Depends(current_user),
+        q: str | None = Query(default=None, max_length=200),
+        category_id: UUID | None = Query(default=None),
+        tag_ids: list[UUID] | None = Query(default=None),
     ) -> dict[str, list[dict[str, object]]]:
-        notes = app.state.note_store.list_for_owner(user.id)
-        return {"items": [serialize_note(note) for note in notes]}
+        _, tags = resolve_organization(user, category_id, tag_ids or [])
+        results = search_notes(
+            app.state.note_store.list_for_owner(user.id),
+            query=q,
+            category_id=category_id,
+            tag_ids=[tag.id for tag in tags],
+        )
+        return {
+            "items": [
+                serialize_note(
+                    result.note if isinstance(result, KeywordSearchResult) else result,
+                    search_result=result if isinstance(result, KeywordSearchResult) else None,
+                )
+                for result in results
+            ]
+        }
 
     @app.get("/api/v1/notes/{note_id}", tags=["notes"])
     async def get_note(

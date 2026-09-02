@@ -48,6 +48,12 @@ h2 { margin-top: 0; color: #172033; }
 .organization-rename { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; width: 100%; }
 .organization-rename input { min-width: 0; }
 .note-organization { overflow: hidden; color: #6c8191 !important; text-overflow: ellipsis; white-space: nowrap; }
+.note-search { margin: 12px 0 18px; padding: 12px; border: 1px solid #dbe2ea; border-radius: 10px; background: #f8fafb; }
+.note-search label { margin-top: 10px; }
+.search-tag-options { margin-top: 8px; }
+.note-search-actions { margin-top: 12px; }
+.note-search-actions button { padding: 8px 11px; font-size: 0.84rem; }
+.note-match, .note-evidence { overflow: hidden; color: #6c8191 !important; font-size: 0.78rem; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .draft-upload { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .draft-upload input { max-width: 240px; padding: 7px; }
 .draft-ocr-status { margin-top: 16px !important; color: #16795a !important; font-size: 0.9rem; }
