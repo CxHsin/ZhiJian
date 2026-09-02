@@ -40,6 +40,15 @@ from .auth import (
     public_user,
 )
 from .config import Settings, get_settings
+from .conversations import (
+    InMemoryNoteSearchSessionStore,
+    NoteSearchMessage,
+    NoteSearchQuestionInput,
+    NoteSearchSession,
+    NoteSearchSessionInput,
+    NoteSearchSessionStore,
+    PostgresNoteSearchSessionStore,
+)
 from .drafts import (
     DraftEditInput,
     DraftNotFound,
@@ -164,6 +173,7 @@ def create_app(
     ai_config_store: AIConfigStore | None = None,
     protection_key_provider: ProtectionKeyProvider | None = None,
     semantic_index_store: SemanticIndexStore | None = None,
+    note_search_session_store: NoteSearchSessionStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -224,6 +234,11 @@ def create_app(
         InMemorySemanticIndexStore()
         if settings.app_env == "test"
         else PostgresSemanticIndexStore(settings)
+    )
+    app.state.note_search_session_store = note_search_session_store or (
+        InMemoryNoteSearchSessionStore()
+        if settings.app_env == "test"
+        else PostgresNoteSearchSessionStore(settings)
     )
 
     def embedding_adapter_for_user(user_id: UUID):
@@ -576,6 +591,111 @@ def create_app(
             "message": outcome.message,
         }
 
+    def retrieve_notes_for_user(
+        user: UserRecord,
+        query: str,
+        *,
+        category_id: UUID | None,
+        tag_ids: list[UUID],
+    ) -> SearchOutcome:
+        """Retrieve only current, owned formal-note evidence for one question."""
+
+        notes = app.state.note_store.list_for_owner(user.id)
+        filtered_notes = search_notes(
+            notes,
+            query=None,
+            category_id=category_id,
+            tag_ids=tag_ids,
+        )
+        incomplete, index_reason = semantic_index_reason(filtered_notes, user.id)
+        ready_chunks = app.state.semantic_index_store.get_ready_chunks_for_owner(user.id)
+        if settings.ai_runtime_mode != "offline_test":
+            active_config = app.state.ai_config_store.get_service_config(user.id, "embedding")
+            if active_config is None:
+                ready_chunks = []
+                index_reason = index_reason or "embedding_unavailable"
+                incomplete = True
+        if incomplete:
+            ready_chunks = []
+        query_vector: tuple[float, ...] | None = None
+        reason = index_reason
+        if ready_chunks:
+            query_vector, embedding_reason = embedding_query_vector(user.id, query)
+            if embedding_reason is not None:
+                reason = embedding_reason
+                incomplete = True
+        elif reason is None:
+            reason = "semantic_index_unavailable"
+            incomplete = True
+        return hybrid_search_notes(
+            filtered_notes,
+            ready_chunks,
+            query=query,
+            query_vector=query_vector,
+            incomplete=incomplete,
+            reason=reason,
+        )
+
+    def serialize_session_message(message: NoteSearchMessage) -> dict[str, object]:
+        return {
+            "id": str(message.id),
+            "role": message.role,
+            "content": message.content,
+            "citations": message.citations,
+            "retrieval": message.retrieval,
+            "error": message.error,
+            "created_at": message.created_at.isoformat(),
+        }
+
+    def serialize_session(
+        session: NoteSearchSession, *, include_messages: bool = False
+    ) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "id": str(session.id),
+            "title": session.title,
+            "category_id": str(session.category_id) if session.category_id else None,
+            "tag_ids": [str(tag_id) for tag_id in session.tag_ids],
+            "created_at": session.created_at.isoformat(),
+            "updated_at": session.updated_at.isoformat(),
+        }
+        if include_messages:
+            payload["messages"] = [
+                serialize_session_message(message)
+                for message in app.state.note_search_session_store.list_messages_for_owner(
+                    session.id, session.owner_id
+                )
+            ]
+        return payload
+
+    def session_citations(outcome: SearchOutcome) -> list[dict[str, str]]:
+        citations: list[dict[str, str]] = []
+        for result in outcome.results[:5]:
+            if result.keyword_match_count > 0:
+                citations.append(
+                    {
+                        "note_id": str(result.note.id),
+                        "title": result.note.title,
+                        "snippet": evidence_snippet(result.note, result.query),
+                    }
+                )
+            if result.semantic_evidence is not None:
+                citations.append(
+                    {
+                        "note_id": str(result.note.id),
+                        "title": result.note.title,
+                        "snippet": result.semantic_evidence,
+                    }
+                )
+        return citations[:10]
+
+    def require_session(session_id: UUID, user: UserRecord) -> NoteSearchSession:
+        session = app.state.note_search_session_store.get_for_owner(session_id, user.id)
+        if session is None:
+            raise PublicApiError(
+                404, "NOTE_SEARCH_SESSION_NOT_FOUND", "the requested session was not found"
+            )
+        return session
+
     def resolve_organization(
         user: UserRecord, category_id: UUID | None, tag_ids: list[UUID]
     ) -> tuple[Category | None, list[Tag]]:
@@ -840,39 +960,11 @@ def create_app(
             return {
                 "items": [serialize_note(note) for note in results],
             }
-        filtered_notes = search_notes(
-            notes,
-            query=None,
+        outcome = retrieve_notes_for_user(
+            user,
+            normalized_query,
             category_id=category_id,
             tag_ids=[tag.id for tag in tags],
-        )
-        incomplete, index_reason = semantic_index_reason(filtered_notes, user.id)
-        ready_chunks = app.state.semantic_index_store.get_ready_chunks_for_owner(user.id)
-        if settings.ai_runtime_mode != "offline_test":
-            active_config = app.state.ai_config_store.get_service_config(user.id, "embedding")
-            if active_config is None:
-                ready_chunks = []
-                index_reason = index_reason or "embedding_unavailable"
-                incomplete = True
-        if incomplete:
-            ready_chunks = []
-        query_vector: tuple[float, ...] | None = None
-        reason = index_reason
-        if ready_chunks:
-            query_vector, embedding_reason = embedding_query_vector(user.id, normalized_query)
-            if embedding_reason is not None:
-                reason = embedding_reason
-                incomplete = True
-        elif reason is None:
-            reason = "semantic_index_unavailable"
-            incomplete = True
-        outcome = hybrid_search_notes(
-            filtered_notes,
-            ready_chunks,
-            query=normalized_query,
-            query_vector=query_vector,
-            incomplete=incomplete,
-            reason=reason,
         )
         return {
             "items": [
@@ -880,6 +972,149 @@ def create_app(
                 for result in outcome.results
             ],
             "retrieval": serialize_search_outcome(outcome),
+        }
+
+    @app.post(
+        "/api/v1/note-search-sessions",
+        tags=["note-search-sessions"],
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def create_note_search_session(
+        payload: NoteSearchSessionInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        resolve_organization(user, payload.category_id, payload.tag_ids)
+        session = app.state.note_search_session_store.create_for_owner(user.id, payload)
+        return serialize_session(session, include_messages=True)
+
+    @app.get("/api/v1/note-search-sessions", tags=["note-search-sessions"])
+    async def list_note_search_sessions(
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        return {
+            "items": [
+                serialize_session(session)
+                for session in app.state.note_search_session_store.list_for_owner(user.id)
+            ]
+        }
+
+    @app.get(
+        "/api/v1/note-search-sessions/{session_id}",
+        tags=["note-search-sessions"],
+    )
+    async def get_note_search_session(
+        session_id: UUID,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        return serialize_session(require_session(session_id, user), include_messages=True)
+
+    @app.post(
+        "/api/v1/note-search-sessions/{session_id}/messages",
+        tags=["note-search-sessions"],
+    )
+    async def ask_note_search_session(
+        session_id: UUID,
+        payload: NoteSearchQuestionInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        session = require_session(session_id, user)
+        resolve_organization(user, session.category_id, session.tag_ids)
+        previous_messages = app.state.note_search_session_store.list_messages_for_owner(
+            session.id, user.id
+        )
+        session_context = [
+            {"role": message.role, "content": message.content}
+            for message in previous_messages[-8:]
+            if message.content is not None
+        ]
+        outcome = retrieve_notes_for_user(
+            user,
+            payload.question,
+            category_id=session.category_id,
+            tag_ids=session.tag_ids,
+        )
+        citations = session_citations(outcome)
+        user_message = app.state.note_search_session_store.append_message_for_owner(
+            session.id,
+            user.id,
+            role="user",
+            content=payload.question,
+        )
+        if user_message is None:
+            raise PublicApiError(
+                404, "NOTE_SEARCH_SESSION_NOT_FOUND", "the requested session was not found"
+            )
+
+        answer: str | None = None
+        error: dict[str, str] | None = None
+        if not citations:
+            answer = "当前笔记不足以回答"
+        else:
+            adapters = build_adapters_for_user(
+                settings,
+                user.id,
+                app.state.ai_config_store,
+                offline_responses=offline_responses,
+                real_adapters=real_adapters,
+            )
+            try:
+                result = adapters["llm"].invoke(
+                    {
+                        "question": payload.question,
+                        "evidence": citations,
+                        "session_context": session_context,
+                    }
+                )
+            except Exception:
+                result = safe_failure(
+                    "llm",
+                    "unavailable",
+                    deterministic=settings.ai_runtime_mode == "offline_test",
+                )
+            if result.succeeded and isinstance(result.payload, Mapping):
+                text = result.payload.get("text")
+                if isinstance(text, str) and text.strip():
+                    answer = text.strip()
+                else:
+                    result = safe_failure(
+                        "llm",
+                        "incompatible_response",
+                        deterministic=result.deterministic,
+                    )
+            if answer is None:
+                public = public_ai_result(result)
+                failure = public.get("failure")
+                if isinstance(failure, Mapping):
+                    error = {
+                        "service": "大模型服务",
+                        "category": str(failure["category"]),
+                        "recovery_direction": str(failure["recovery_direction"]),
+                    }
+
+        assistant_message = app.state.note_search_session_store.append_message_for_owner(
+            session.id,
+            user.id,
+            role="assistant",
+            content=answer,
+            citations=citations if answer not in {None, "当前笔记不足以回答"} else [],
+            retrieval=serialize_search_outcome(outcome),
+            error=error,
+        )
+        if assistant_message is None:
+            raise PublicApiError(
+                404, "NOTE_SEARCH_SESSION_NOT_FOUND", "the requested session was not found"
+            )
+        updated_session = require_session(session.id, user)
+        return {
+            "session": serialize_session(updated_session),
+            "user_message": serialize_session_message(user_message),
+            "assistant_message": serialize_session_message(assistant_message),
+            "messages": [
+                serialize_session_message(message)
+                for message in app.state.note_search_session_store.list_messages_for_owner(
+                    session.id, user.id
+                )
+            ],
         }
 
     @app.get("/api/v1/notes/{note_id}", tags=["notes"])

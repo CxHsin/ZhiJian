@@ -3,6 +3,7 @@ import { FormEvent, useEffect, useState } from "react";
 import {
   ApiError,
   createNote,
+  createNoteSearchSession,
   createCategory,
   createTag,
   deleteNote,
@@ -13,6 +14,8 @@ import {
   getCategories,
   getTags,
   getNoteDrafts,
+  getNoteSearchSession,
+  getNoteSearchSessions,
   getAICapabilities,
   getAIServiceAdapters,
   getAIConfigurations,
@@ -25,6 +28,7 @@ import {
   formalizeNoteDraft,
   retryNoteDraftOCR,
   retrySemanticIndex,
+  askNoteSearchSession,
   saveAIConfiguration,
   testAIConfiguration,
   updateNoteDraft,
@@ -40,6 +44,8 @@ import {
   type AuthResponse,
   type FormalNote,
   type NoteInput,
+  type NoteSearchMessage,
+  type NoteSearchSession,
   type NoteDraft,
   type OrganizationItem,
   type ReadyResponse,
@@ -1012,6 +1018,180 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   );
 }
 
+function NoteSearchSessionPanel({ token, refreshKey }: { token: string; refreshKey: number }) {
+  const [sessions, setSessions] = useState<NoteSearchSession[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<NoteSearchSession | null>(null);
+  const [categories, setCategories] = useState<OrganizationItem[]>([]);
+  const [tags, setTags] = useState<OrganizationItem[]>([]);
+  const [title, setTitle] = useState("新的笔记检索会话");
+  const [categoryId, setCategoryId] = useState("");
+  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [question, setQuestion] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadSessions = () => {
+    Promise.all([getNoteSearchSessions(token), getCategories(token), getTags(token)])
+      .then(([sessionResponse, categoryResponse, tagResponse]) => {
+        setSessions(sessionResponse.items);
+        setCategories(categoryResponse.items);
+        setTags(tagResponse.items);
+        if (selectedId) {
+          return getNoteSearchSession(token, selectedId).then(setSelected);
+        }
+        if (sessionResponse.items[0]) {
+          setSelectedId(sessionResponse.items[0].id);
+          return getNoteSearchSession(token, sessionResponse.items[0].id).then(setSelected);
+        }
+        setSelected(null);
+        return undefined;
+      })
+      .catch((loadError) => setError(errorMessage(loadError)));
+  };
+
+  useEffect(() => {
+    loadSessions();
+  }, [token, refreshKey]);
+
+  const createSession = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const created = await createNoteSearchSession(token, {
+        title: title.trim() || undefined,
+        category_id: categoryId || null,
+        tag_ids: tagIds,
+      });
+      setSessions((current) => [created, ...current]);
+      setSelectedId(created.id);
+      setSelected(created);
+      setTitle("新的笔记检索会话");
+      setQuestion("");
+    } catch (createError) {
+      setError(errorMessage(createError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectSession = async (sessionId: string) => {
+    setSelectedId(sessionId);
+    setError(null);
+    try {
+      setSelected(await getNoteSearchSession(token, sessionId));
+    } catch (loadError) {
+      setError(errorMessage(loadError));
+    }
+  };
+
+  const ask = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedId || !question.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await askNoteSearchSession(token, selectedId, question.trim());
+      setSelected({ ...response.session, messages: response.messages });
+      setSessions((current) => current.map((session) => (
+        session.id === response.session.id ? response.session : session
+      )));
+      setQuestion("");
+    } catch (askError) {
+      setError(errorMessage(askError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const messages: NoteSearchMessage[] = selected?.messages ?? [];
+  return (
+    <section className="panel notes-panel" aria-label="笔记检索会话">
+      <div className="notes-heading">
+        <div>
+          <span className="label">笔记检索会话</span>
+          <h2>只根据你的正式笔记回答</h2>
+          <p>会话消息不会写入知识库；没有充分依据时，助手会明确拒答。</p>
+        </div>
+      </div>
+      <div className="session-create">
+        <input aria-label="会话标题" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} />
+        <select aria-label="会话分类筛选" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+          <option value="">全部分类</option>
+          {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+        </select>
+        <div className="tag-options">
+          {tags.map((tag) => (
+            <label className="tag-option" key={tag.id}>
+              <input
+                type="checkbox"
+                checked={tagIds.includes(tag.id)}
+                onChange={(event) => setTagIds((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))}
+              />
+              {tag.name}
+            </label>
+          ))}
+        </div>
+        <button type="button" className="secondary" onClick={createSession} disabled={busy}>新建会话</button>
+      </div>
+      <div className="session-layout">
+        <aside className="note-list" aria-label="笔记检索会话列表">
+          <span className="label">我的会话（{sessions.length}）</span>
+          {sessions.length === 0 ? <p className="muted">还没有检索会话。</p> : sessions.map((session) => (
+            <button
+              type="button"
+              className={`note-list-item${selectedId === session.id ? " selected" : ""}`}
+              key={session.id}
+              onClick={() => selectSession(session.id)}
+            >
+              <strong>{session.title}</strong>
+              <span>{session.tag_ids.length > 0 ? `标签筛选 ${session.tag_ids.length} 项` : "当前笔记范围"}</span>
+            </button>
+          ))}
+        </aside>
+        <div className="session-chat">
+          {selected ? (
+            <>
+              <div className="session-chat-heading">
+                <div>
+                  <span className="label">当前会话</span>
+                  <h3>{selected.title}</h3>
+                </div>
+                <span className="muted">正式笔记范围</span>
+              </div>
+              <div className="session-messages" aria-live="polite">
+                {messages.length === 0 ? <p className="muted">提出一个关于当前笔记的问题。</p> : messages.map((message) => (
+                  <article className={`session-message ${message.role}`} key={message.id}>
+                    <strong>{message.role === "user" ? "你" : "助手"}</strong>
+                    {message.content && <p>{message.content}</p>}
+                    {message.error && (
+                      <div className="test-result failure">
+                        <strong>{message.error.service}暂时不可用</strong>
+                        <p>{message.error.category}：{message.error.recovery_direction}</p>
+                      </div>
+                    )}
+                    {message.citations.map((citation, index) => (
+                      <div className="session-citation" key={`${message.id}-${index}`}>
+                        <strong>{citation.title}</strong>
+                        <span>{citation.snippet}</span>
+                      </div>
+                    ))}
+                  </article>
+                ))}
+              </div>
+              <form className="session-question" onSubmit={ask}>
+                <textarea aria-label="问题" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="继续追问正式笔记中的内容" rows={3} maxLength={4000} />
+                <button type="submit" disabled={busy || !question.trim()}>{busy ? "检索中…" : "提问"}</button>
+              </form>
+            </>
+          ) : <p className="muted">新建会话后开始笔记问答。</p>}
+          {error && <p className="form-error">{error}</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function App() {
   const [state, setState] = useState<LoadState>({ runtime: null, ready: null, error: null });
   const [user, setUser] = useState<User | null>(null);
@@ -1185,6 +1365,7 @@ function App() {
           </section>
           <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />
           <NotesPanel token={token} refreshKey={notesRefreshKey} />
+          <NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} />
           {wizardOpen ? (
             <section className="panel wizard" aria-label="AI 服务配置向导">
               <div className="wizard-heading">

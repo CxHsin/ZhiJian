@@ -94,6 +94,36 @@ export type RetrievalMetadata = {
   message: string | null;
 };
 
+export type NoteSearchCitation = {
+  note_id?: string;
+  title: string;
+  snippet: string;
+};
+
+export type NoteSearchMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string | null;
+  citations: NoteSearchCitation[];
+  retrieval: RetrievalMetadata | null;
+  error: {
+    service: string;
+    category: string;
+    recovery_direction: string;
+  } | null;
+  created_at: string;
+};
+
+export type NoteSearchSession = {
+  id: string;
+  title: string;
+  category_id: string | null;
+  tag_ids: string[];
+  created_at: string;
+  updated_at: string;
+  messages?: NoteSearchMessage[];
+};
+
 export type OrganizationItem = {
   id: string;
   name: string;
@@ -287,6 +317,47 @@ export const getNotes = (
     headers: { Authorization: `Bearer ${token}` },
   });
 };
+
+export const getNoteSearchSessions = (
+  token: string,
+): Promise<{ items: NoteSearchSession[] }> =>
+  requestJson<{ items: NoteSearchSession[] }>("/note-search-sessions", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const createNoteSearchSession = (
+  token: string,
+  input: { title?: string; category_id?: string | null; tag_ids?: string[] },
+): Promise<NoteSearchSession> =>
+  requestJson<NoteSearchSession>("/note-search-sessions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+
+export const getNoteSearchSession = (
+  token: string,
+  sessionId: string,
+): Promise<NoteSearchSession> =>
+  requestJson<NoteSearchSession>(`/note-search-sessions/${sessionId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const askNoteSearchSession = (
+  token: string,
+  sessionId: string,
+  question: string,
+): Promise<{
+  session: NoteSearchSession;
+  user_message: NoteSearchMessage;
+  assistant_message: NoteSearchMessage;
+  messages: NoteSearchMessage[];
+}> =>
+  requestJson(`/note-search-sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ question }),
+  });
 
 export const createNote = (token: string, input: NoteInput): Promise<FormalNote> =>
   requestJson<FormalNote>("/notes", {

@@ -12,6 +12,7 @@ from .indexing import SemanticChunk
 from .notes import FormalNote
 
 _EVIDENCE_MAX_LENGTH = 240
+_SEMANTIC_EVIDENCE_THRESHOLD = 0.5
 SearchSource = Literal["keyword", "semantic", "hybrid"]
 SearchMode = Literal["browse", "keyword", "semantic", "hybrid"]
 
@@ -198,7 +199,7 @@ def hybrid_search_notes(
             ):
                 continue
             similarity = _cosine_similarity(query_vector, chunk.embedding)
-            if similarity is None:
+            if similarity is None or similarity < _SEMANTIC_EVIDENCE_THRESHOLD:
                 continue
             current = semantic_matches.get(note.id)
             if current is None or similarity > current[0]:

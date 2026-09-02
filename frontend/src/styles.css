@@ -66,6 +66,21 @@ h2 { margin-top: 0; color: #172033; }
 .note-list-item span { color: #8894a6; font-size: 0.75rem; font-weight: 500; }
 .empty-note-list { margin: 8px 0 0; }
 .note-editor { padding: 4px 0; }
+.session-create { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(160px, 0.8fr) minmax(180px, 1.2fr) auto; align-items: end; gap: 10px; margin-top: 20px; padding: 14px; border-radius: 10px; background: #f8fafb; }
+.session-create input, .session-create select { min-width: 0; }
+.session-layout { display: grid; grid-template-columns: minmax(190px, 0.8fr) minmax(0, 1.5fr); gap: 20px; margin-top: 20px; }
+.session-chat { min-width: 0; padding: 4px 0; }
+.session-chat-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.session-chat-heading h3 { margin: 8px 0 0; color: #172033; }
+.session-messages { display: grid; gap: 12px; max-height: 500px; margin-top: 16px; padding: 14px; overflow-y: auto; border-radius: 12px; background: #f5f8fa; }
+.session-message { padding: 12px; border-radius: 10px; background: #fff; }
+.session-message.user { border-left: 3px solid #8aa9b8; }
+.session-message.assistant { border-left: 3px solid #236d91; }
+.session-message p { margin-top: 7px !important; white-space: pre-wrap; }
+.session-citation { display: grid; gap: 4px; margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: #f1f6f8; }
+.session-citation span { color: #637089; font-size: 0.84rem; line-height: 1.5; }
+.session-question { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; margin-top: 14px; }
+.session-question textarea { min-height: 80px; }
 .note-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .note-editor-heading h3 { margin: 8px 0 0; color: #172033; }
 textarea { width: 100%; resize: vertical; border: 1px solid #ccd5e0; border-radius: 9px; padding: 10px 11px; color: #243044; background: #fff; font: inherit; line-height: 1.6; }
@@ -111,4 +126,6 @@ button.danger { color: #9b3d3d; background: #fff0f0; }
   .draft-upload input { max-width: 100%; }
   .config-grid { grid-template-columns: 1fr; }
   .organization-create { grid-template-columns: 1fr 1fr; }
+  .session-create, .session-layout { grid-template-columns: 1fr; }
+  .session-question { grid-template-columns: 1fr; }
 }
