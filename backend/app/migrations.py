@@ -154,11 +154,18 @@ def check_database(settings: Settings) -> dict[str, object]:
                 return {"status": "error", "message": "pgvector extension is required"}
             if migrations_table is None:
                 return {"status": "error", "message": "database migrations have not been applied"}
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT version FROM app_schema_migrations "
+                    "ORDER BY version DESC LIMIT 1"
+                )
+                migration_version = cursor.fetchone()[0]
             return {
                 "status": "ok",
                 "postgres_major": major,
                 "pgvector_version": vector_version,
                 "migrations": "applied",
+                "migration_version": str(migration_version),
             }
     except DependencyUnavailable as exc:
         return {"status": "error", "message": str(exc)}

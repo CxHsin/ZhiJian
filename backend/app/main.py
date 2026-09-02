@@ -161,6 +161,11 @@ def _readiness_snapshot(settings: Settings) -> dict[str, object]:
         },
         "migrations": {
             "status": "ok" if database.get("migrations") == "applied" else "error",
+            **(
+                {"version": database["migration_version"]}
+                if database.get("migration_version")
+                else {}
+            ),
         },
         "storage": storage,
     }
