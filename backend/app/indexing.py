@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import RLock
+from time import perf_counter
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
-from .ai import AIAdapter, AIResult
+from .ai import AIAdapter, AIResult, safe_failure
 from .config import Settings
 from .errors import PublicApiError
 from .notes import FormalNote, NoteStore
+from .observability import RuntimeMetricsSink, elapsed_milliseconds
 
 IndexStatus = Literal["pending", "ready", "failed", "invalid", "unavailable"]
 JobStatus = Literal["pending", "processing", "completed", "failed", "superseded"]
+logger = logging.getLogger(__name__)
 
 
 class SemanticIndexRetryNotAllowed(PublicApiError):
@@ -102,6 +106,8 @@ class SemanticIndexStore(Protocol):
         category: str,
         recovery_direction: str,
     ) -> bool: ...
+
+    def queue_summary(self) -> dict[str, int]: ...
 
 
 def _now() -> datetime:
@@ -306,6 +312,16 @@ class InMemorySemanticIndexStore:
             self._jobs[job.id] = replace(job, status="failed", updated_at=now)
             return True
 
+    def queue_summary(self) -> dict[str, int]:
+        with self._lock:
+            counts = {
+                status: 0
+                for status in ("pending", "processing", "completed", "failed", "superseded")
+            }
+            for job in self._jobs.values():
+                counts[job.status] += 1
+            return counts
+
 
 class PostgresSemanticIndexStore:
     """PostgreSQL/pgvector-backed semantic index and durable job queue."""
@@ -507,6 +523,22 @@ class PostgresSemanticIndexStore:
                 )
                 rows = cursor.fetchall()
         return [self._row_to_semantic_chunk(row) for row in rows]
+
+    def queue_summary(self) -> dict[str, int]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT status, COUNT(*) FROM app_semantic_index_jobs GROUP BY status"
+                )
+                rows = cursor.fetchall()
+        counts = {
+            status: 0
+            for status in ("pending", "processing", "completed", "failed", "superseded")
+        }
+        for status, count in rows:
+            if str(status) in counts:
+                counts[str(status)] = int(count)
+        return counts
 
     def delete_for_owner(self, note_id: UUID, owner_id: UUID) -> None:
         with self._connect() as connection:
@@ -741,12 +773,14 @@ class SemanticIndexWorker:
         adapter_for_user,
         config_for_user,
         offline: bool,
+        runtime_metrics: RuntimeMetricsSink | None = None,
     ) -> None:
         self._note_store = note_store
         self._index_store = index_store
         self._adapter_for_user = adapter_for_user
         self._config_for_user = config_for_user
         self._offline = offline
+        self._runtime_metrics = runtime_metrics
 
     def process_next(self, owner_id: UUID | None = None) -> bool:
         job = self._index_store.claim_next(owner_id)
@@ -769,10 +803,34 @@ class SemanticIndexWorker:
             for chunk_index, (source_start, source_end, text) in enumerate(
                 _split_body_into_chunks(job.body)
             ):
-                result = adapter.invoke({"text": text})
+                started = perf_counter()
+                try:
+                    result = adapter.invoke({"text": text})
+                except Exception:
+                    result = safe_failure(
+                        "embedding",
+                        "unavailable",
+                        deterministic=self._offline,
+                    )
+                if not isinstance(result, AIResult):
+                    result = safe_failure(
+                        "embedding",
+                        "incompatible_response",
+                        deterministic=self._offline,
+                    )
                 vector, category, recovery = embedding_vector_from_result(
                     result, expected_dimension=expected_dimension
                 )
+                if self._runtime_metrics is not None:
+                    try:
+                        self._runtime_metrics.record_ai(
+                            "embedding",
+                            succeeded=vector is not None,
+                            elapsed_ms=elapsed_milliseconds(started),
+                            failure_category=category,
+                        )
+                    except Exception:
+                        logger.warning("runtime AI metric recording is unavailable")
                 if vector is None:
                     failure_category = category or "unavailable"
                     self._index_store.mark_failed(

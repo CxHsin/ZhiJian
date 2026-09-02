@@ -10,6 +10,7 @@ from app.ai import build_adapters_for_user
 from app.config import get_settings
 from app.indexing import PostgresSemanticIndexStore, SemanticIndexWorker
 from app.notes import PostgresNoteStore
+from app.observability import PostgresRuntimeMetrics
 from app.runtime import initialize_runtime_dependencies
 from app.service_config import PostgresAIConfigStore
 
@@ -38,6 +39,7 @@ def initialize_worker() -> SemanticIndexWorker:
         adapter_for_user=adapter_for_user,
         config_for_user=config_for_user,
         offline=False,
+        runtime_metrics=PostgresRuntimeMetrics(settings),
     )
 
 

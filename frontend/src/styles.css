@@ -115,6 +115,18 @@ button.danger { color: #9b3d3d; background: #fff0f0; }
 .test-result p { margin-top: 5px !important; font-size: 0.88rem; }
 .test-result.success { border-color: #16795a; background: #f1faf6; }
 .test-result.failure { border-color: #ad7212; background: #fffaf0; }
+.admin-panel { display: block; }
+.admin-summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 20px; }
+.admin-summary-card { padding: 16px; border-radius: 12px; background: #f5f8fa; }
+.admin-summary-card strong { display: block; margin: 8px 0; color: #172033; font-size: 1.5rem; }
+.admin-summary-card p { margin: 0; color: #69778c; font-size: 0.84rem; }
+.admin-section { margin-top: 24px; }
+.admin-section h3 { margin: 0 0 10px; color: #172033; }
+.admin-service-list, .admin-account-list { display: grid; gap: 8px; }
+.admin-service-row, .admin-account-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px; border-radius: 10px; background: #f5f8fa; }
+.admin-service-row strong { min-width: 90px; }
+.admin-account-row { justify-content: space-between; }
+.admin-account-row > div:first-child { display: grid; gap: 5px; }
 
 @media (max-width: 720px) {
   .shell { width: min(100% - 28px, 560px); padding: 32px 0; }
@@ -128,4 +140,5 @@ button.danger { color: #9b3d3d; background: #fff0f0; }
   .organization-create { grid-template-columns: 1fr 1fr; }
   .session-create, .session-layout { grid-template-columns: 1fr; }
   .session-question { grid-template-columns: 1fr; }
+  .admin-summary-grid { grid-template-columns: 1fr; }
 }

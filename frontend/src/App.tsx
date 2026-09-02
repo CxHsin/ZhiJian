@@ -19,6 +19,8 @@ import {
   getAICapabilities,
   getAIServiceAdapters,
   getAIConfigurations,
+  getAdminAccounts,
+  getAdminObservability,
   getReady,
   getRuntime,
   getSemanticIndex,
@@ -28,6 +30,8 @@ import {
   formalizeNoteDraft,
   retryNoteDraftOCR,
   retrySemanticIndex,
+  resetAdminLogin,
+  setAdminAccountStatus,
   askNoteSearchSession,
   saveAIConfiguration,
   testAIConfiguration,
@@ -41,6 +45,8 @@ import {
   type AIConfigurationInput,
   type AICapabilityStatus,
   type AIServiceAdapter,
+  type AdminAccount,
+  type AdminObservability,
   type AuthResponse,
   type FormalNote,
   type NoteInput,
@@ -281,6 +287,101 @@ function ConfigCard({
         </div>
       </form>
     </article>
+  );
+}
+
+function AdminPanel({ token }: { token: string }) {
+  const [accounts, setAccounts] = useState<AdminAccount[]>([]);
+  const [observability, setObservability] = useState<AdminObservability | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setError(null);
+    try {
+      const [accountResult, observationResult] = await Promise.all([
+        getAdminAccounts(token),
+        getAdminObservability(token),
+      ]);
+      setAccounts(accountResult.items);
+      setObservability(observationResult);
+    } catch (loadError) {
+      setError(errorMessage(loadError));
+    }
+  };
+
+  useEffect(() => { void refresh(); }, [token]);
+
+  const updateStatus = async (account: AdminAccount, action: "enable" | "disable") => {
+    setBusyId(account.id);
+    setError(null);
+    try {
+      const updated = await setAdminAccountStatus(token, account.id, action);
+      setAccounts((current) => current.map((item) => item.id === updated.id ? updated : item));
+    } catch (updateError) {
+      setError(errorMessage(updateError));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const resetLogin = async (account: AdminAccount) => {
+    setBusyId(account.id);
+    setError(null);
+    try {
+      await resetAdminLogin(token, account.id);
+    } catch (resetError) {
+      setError(errorMessage(resetError));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section className="panel admin-panel" aria-label="管理员运行观测">
+      <div className="notes-heading">
+        <div>
+          <span className="label">管理员控制台</span>
+          <h2>账户与脱敏运行观测</h2>
+          <p>这里只显示账户状态、服务可用性和聚合指标，不提供任何用户内容或 API Key。</p>
+        </div>
+        <button className="secondary" onClick={() => void refresh()}>刷新</button>
+      </div>
+      {error && <p className="form-error">{error}</p>}
+      <div className="admin-summary-grid">
+        <article className="admin-summary-card"><span className="label">API 请求</span><strong>{observability?.metrics.requests ?? "—"}</strong><p>成功 {observability?.metrics.successes ?? "—"} · 失败 {observability?.metrics.failures ?? "—"}</p></article>
+        <article className="admin-summary-card"><span className="label">平均延迟</span><strong>{observability?.metrics.latency.average_ms == null ? "—" : observability.metrics.latency.average_ms + " ms"}</strong><p>仅保留聚合时间</p></article>
+        <article className="admin-summary-card"><span className="label">索引队列</span><strong>{observability?.semantic_index_queue.pending ?? "—"} 待处理</strong><p>处理中 {observability?.semantic_index_queue.processing ?? "—"} · 失败 {observability?.semantic_index_queue.failed ?? "—"}</p></article>
+      </div>
+      <div className="admin-section">
+        <h3>AI 服务状态</h3>
+        <div className="admin-service-list">
+          {(observability?.services ?? []).map((service) => (
+            <div className="admin-service-row" key={service.capability}>
+              <strong>{service.capability === "llm" ? "大模型" : service.capability === "embedding" ? "Embedding" : "OCR"}</strong>
+              <span className={service.status === "available" ? "status ok" : "status warn"}>{service.status}</span>
+              <span className="muted">请求 {service.metrics.requests} · 成功 {service.metrics.successes} · 失败 {service.metrics.failures}</span>
+              <span className="muted">最近测试：{service.last_test_at ?? "—"}</span>
+              {service.failure_category && <span className="muted">错误类别：{service.failure_category}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="admin-section">
+        <h3>账户</h3>
+        <div className="admin-account-list">
+          {accounts.map((account) => (
+            <div className="admin-account-row" key={account.id}>
+              <div><strong>{account.email}</strong><span className="muted">{account.role} · {account.status}</span></div>
+              <div className="organization-item-actions">
+                <button className="compact" disabled={busyId === account.id} onClick={() => void updateStatus(account, account.status === "active" ? "disable" : "enable")}>{account.status === "active" ? "禁用" : "启用"}</button>
+                <button className="compact" disabled={busyId === account.id} onClick={() => void resetLogin(account)}>重置登录</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -1233,6 +1334,17 @@ function App() {
         : await register(email, password);
       setUser(response.user);
       setToken(response.access_token);
+      if (response.user.role === "admin") {
+        setConfigs({ ocr: null, embedding: null, llm: null });
+        setCapabilityStatuses({
+          ocr: emptyCapabilityStatus("ocr"),
+          embedding: emptyCapabilityStatus("embedding"),
+          llm: emptyCapabilityStatus("llm"),
+        });
+        setAdapters([]);
+        setWizardOpen(false);
+        return;
+      }
       const [saved, capabilityCatalog, adapterCatalog] = await Promise.all([
         getAIConfigurations(response.access_token),
         getAICapabilities(response.access_token),
@@ -1363,6 +1475,7 @@ function App() {
               <button className="secondary" onClick={logout}>退出登录</button>
             </div>
           </section>
+          {user.role === "admin" ? <AdminPanel token={token} /> : <>
           <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />
           <NotesPanel token={token} refreshKey={notesRefreshKey} />
           <NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} />
@@ -1408,6 +1521,7 @@ function App() {
               ))}
             </section>
           )}
+          </>}
         </>
       )}
     </main>

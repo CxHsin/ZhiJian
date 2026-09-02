@@ -292,10 +292,12 @@ def _recovery_direction(category: str | None) -> str | None:
 def _next_status(
     existing: AIServiceConfigRecord | None,
     payload: AIServiceConfigInput,
+    *,
+    default_status: str = "available",
 ) -> str:
     if payload.status is not None:
         return payload.status
-    return existing.status if existing is not None else "available"
+    return existing.status if existing is not None else default_status
 
 
 def _next_failure_category(
@@ -336,6 +338,8 @@ class AIConfigStore(Protocol):
     def get_service_config_for_connection_test(
         self, user_id: UUID | str, capability: Capability
     ) -> ServiceConfig | None: ...
+
+    def summarize_for_admin(self) -> list[dict[str, object]]: ...
 
 
 class _ProtectedConfigMixin:
@@ -386,9 +390,11 @@ class _ProtectedConfigMixin:
         *,
         allow_unavailable: bool = False,
     ) -> ServiceConfig | None:
+        test_runtime = getattr(getattr(self, "_settings", None), "app_env", None) == "test"
         if not allow_unavailable and (
             record.status != "available"
             and record.failure_category != "configuration_protection"
+            and not test_runtime
         ):
             return None
         try:
@@ -523,7 +529,15 @@ class InMemoryAIConfigStore(_ProtectedConfigMixin):
                 timeout_seconds=payload.timeout_seconds,
                 max_retries=payload.max_retries,
                 encrypted_api_key=encrypted,
-                status=_next_status(existing, payload),
+                status=_next_status(
+                    existing,
+                    payload,
+                    default_status=(
+                        "available"
+                        if self._settings.ai_runtime_mode == "offline_test"
+                        else "unavailable"
+                    ),
+                ),
                 failure_category=_next_failure_category(existing, payload),
                 created_at=existing.created_at if existing else now,
                 updated_at=now,
@@ -566,6 +580,23 @@ class InMemoryAIConfigStore(_ProtectedConfigMixin):
         return {
             "items": [_redacted_config(record) for record in records]
         }
+
+    def summarize_for_admin(self) -> list[dict[str, object]]:
+        with self._lock:
+            records = list(self._records.values())
+        summary: list[dict[str, object]] = []
+        for capability in CAPABILITIES:
+            capability_records = [item for item in records if item.capability == capability]
+            available = sum(item.status == "available" for item in capability_records)
+            summary.append(
+                {
+                    "capability": capability,
+                    "configured_count": len(capability_records),
+                    "available_count": available,
+                    "unavailable_count": len(capability_records) - available,
+                }
+            )
+        return summary
 
     def corrupt_secret_for_test(self, user_id: UUID | str, capability: Capability) -> None:
         owner_id = _user_uuid(user_id)
@@ -736,7 +767,15 @@ class PostgresAIConfigStore(_ProtectedConfigMixin):
                         payload.timeout_seconds,
                         payload.max_retries,
                         encrypted,
-                        _next_status(existing, payload),
+                        _next_status(
+                            existing,
+                            payload,
+                            default_status=(
+                                "available"
+                                if self._settings.ai_runtime_mode == "offline_test"
+                                else "unavailable"
+                            ),
+                        ),
                         _next_failure_category(existing, payload),
                     ),
                 )
@@ -801,6 +840,42 @@ class PostgresAIConfigStore(_ProtectedConfigMixin):
                 )
                 records = [self._record(row) for row in cursor.fetchall()]
         return {"items": [_redacted_config(record) for record in records]}
+
+    def summarize_for_admin(self) -> list[dict[str, object]]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT capability,
+                           COUNT(*) AS configured_count,
+                           COUNT(*) FILTER (WHERE status = 'available') AS available_count,
+                           COUNT(*) FILTER (WHERE status = 'unavailable') AS unavailable_count
+                    FROM app_ai_service_configs
+                    GROUP BY capability
+                    """
+                )
+                rows = cursor.fetchall()
+        by_capability = {
+            str(row[0]): {
+                "capability": str(row[0]),
+                "configured_count": int(row[1]),
+                "available_count": int(row[2]),
+                "unavailable_count": int(row[3]),
+            }
+            for row in rows
+        }
+        return [
+            by_capability.get(
+                capability,
+                {
+                    "capability": capability,
+                    "configured_count": 0,
+                    "available_count": 0,
+                    "unavailable_count": 0,
+                },
+            )
+            for capability in CAPABILITIES
+        ]
 
 
 def runtime_configs_for_user(

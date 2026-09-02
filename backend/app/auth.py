@@ -55,6 +55,12 @@ class AuthStore(Protocol):
 
     def set_status(self, user_id: UUID, status: AccountStatus) -> None: ...
 
+    def list_users(self) -> list[UserRecord]: ...
+
+    def revoke_user_sessions(self, user_id: UUID) -> None: ...
+
+    def set_role(self, user_id: UUID, role: UserRole) -> None: ...
+
 
 class AccountAlreadyExists(PublicApiError):
     def __init__(self) -> None:
@@ -84,6 +90,18 @@ class AuthenticationRequired(PublicApiError):
 class SessionInvalid(PublicApiError):
     def __init__(self) -> None:
         super().__init__(401, "INVALID_SESSION", "the authentication session is invalid or expired")
+
+
+class AdminRequired(PublicApiError):
+    def __init__(self) -> None:
+        super().__init__(403, "ADMIN_REQUIRED", "administrator access is required")
+
+
+class AdminContentAccessDenied(PublicApiError):
+    def __init__(self) -> None:
+        super().__init__(
+            403, "ADMIN_CONTENT_ACCESS_DENIED", "administrators cannot access user content"
+        )
 
 
 class Credentials(BaseModel):
@@ -189,7 +207,29 @@ def current_user(
 ) -> UserRecord:
     """Reusable FastAPI dependency for all user-owned product operations."""
 
+    user = request.app.state.auth_store.resolve(extract_bearer_token(authorization))
+    if user.role == "admin":
+        raise AdminContentAccessDenied()
+    return user
+
+
+def current_principal(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> UserRecord:
+    """Resolve an authenticated identity for shared and administrative endpoints."""
+
     return request.app.state.auth_store.resolve(extract_bearer_token(authorization))
+
+
+def require_admin(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> UserRecord:
+    user = current_principal(request, authorization)
+    if user.role != "admin":
+        raise AdminRequired()
+    return user
 
 
 @dataclass
@@ -266,6 +306,31 @@ class InMemoryAuthStore:
                 raise AccountNotFound()
             old_user, password_hash = stored
             user = UserRecord(old_user.id, old_user.email, old_user.role, status)
+            self._users_by_id[user.id] = (user, password_hash)
+            self._users_by_email[user.email] = (user, password_hash)
+
+    def list_users(self) -> list[UserRecord]:
+        with self._lock:
+            return sorted(
+                (stored[0] for stored in self._users_by_id.values()),
+                key=lambda user: (user.email, str(user.id)),
+            )
+
+    def revoke_user_sessions(self, user_id: UUID) -> None:
+        with self._lock:
+            if user_id not in self._users_by_id:
+                raise AccountNotFound()
+            for session in self._sessions.values():
+                if session.user_id == user_id:
+                    session.revoked = True
+
+    def set_role(self, user_id: UUID, role: UserRole) -> None:
+        with self._lock:
+            stored = self._users_by_id.get(user_id)
+            if stored is None:
+                raise AccountNotFound()
+            old_user, password_hash = stored
+            user = UserRecord(old_user.id, old_user.email, role, old_user.status)
             self._users_by_id[user.id] = (user, password_hash)
             self._users_by_email[user.email] = (user, password_hash)
 
@@ -385,6 +450,41 @@ class PostgresAuthStore:
                 cursor.execute(
                     "UPDATE app_users SET status = %s WHERE id = %s RETURNING id",
                     (status, user_id),
+                )
+                if cursor.fetchone() is None:
+                    raise AccountNotFound()
+
+    def list_users(self) -> list[UserRecord]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT id, email, role, status FROM app_users ORDER BY email, id"
+                )
+                rows = cursor.fetchall()
+        return [self._user(row) for row in rows]
+
+    def revoke_user_sessions(self, user_id: UUID) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE app_sessions SET revoked_at = now()
+                    WHERE user_id = %s AND revoked_at IS NULL
+                    RETURNING id
+                    """,
+                    (user_id,),
+                )
+                if cursor.rowcount == 0:
+                    cursor.execute("SELECT id FROM app_users WHERE id = %s", (user_id,))
+                    if cursor.fetchone() is None:
+                        raise AccountNotFound()
+
+    def set_role(self, user_id: UUID, role: UserRole) -> None:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "UPDATE app_users SET role = %s WHERE id = %s RETURNING id",
+                    (role, user_id),
                 )
                 if cursor.fetchone() is None:
                     raise AccountNotFound()

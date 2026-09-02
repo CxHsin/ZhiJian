@@ -48,6 +48,33 @@ export type AuthResponse = {
   expires_in: number;
 };
 
+export type AdminAccount = User;
+
+export type AdminServiceStatus = {
+  capability: "ocr" | "embedding" | "llm";
+  status: "available" | "unavailable" | "not_configured";
+  last_test_at: string | null;
+  failure_category: string | null;
+  configured_count: number;
+  metrics: {
+    requests: number;
+    successes: number;
+    failures: number;
+    latency: { count: number; average_ms: number | null; max_ms: number | null };
+  };
+};
+
+export type AdminObservability = {
+  services: AdminServiceStatus[];
+  metrics: {
+    requests: number;
+    successes: number;
+    failures: number;
+    latency: { count: number; average_ms: number | null; max_ms: number | null };
+  };
+  semantic_index_queue: Record<string, number>;
+};
+
 export type FormalNote = {
   id: string;
   title: string;
@@ -296,6 +323,32 @@ export const login = (email: string, password: string): Promise<AuthResponse> =>
   requestJson<AuthResponse>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
+  });
+
+export const getAdminAccounts = (token: string): Promise<{ items: AdminAccount[] }> =>
+  requestJson<{ items: AdminAccount[] }>("/admin/users", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const setAdminAccountStatus = (
+  token: string,
+  userId: string,
+  status: "enable" | "disable",
+): Promise<AdminAccount> =>
+  requestJson<AdminAccount>(`/admin/users/${userId}/${status}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const resetAdminLogin = (token: string, userId: string): Promise<void> =>
+  requestJson<void>(`/admin/users/${userId}/reset-login`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getAdminObservability = (token: string): Promise<AdminObservability> =>
+  requestJson<AdminObservability>("/admin/observability", {
+    headers: { Authorization: `Bearer ${token}` },
   });
 
 export type NoteSearchParams = {

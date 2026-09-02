@@ -6,6 +6,7 @@ import base64
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from .ai import (
     AIAdapter,
+    AIResult,
     Capability,
     OfflineResponses,
     RealServiceConfigs,
@@ -35,9 +37,11 @@ from .auth import (
     PostgresAuthStore,
     UserRecord,
     auth_response,
+    current_principal,
     current_user,
     extract_bearer_token,
     public_user,
+    require_admin,
 )
 from .config import Settings, get_settings
 from .conversations import (
@@ -83,6 +87,12 @@ from .notes import (
     PostgresNoteStore,
     StoredNoteInput,
 )
+from .observability import (
+    PostgresRuntimeMetrics,
+    RuntimeMetrics,
+    RuntimeMetricsSink,
+    elapsed_milliseconds,
+)
 from .organization import (
     Category,
     CategoryNotFound,
@@ -114,6 +124,7 @@ from .service_config import (
 from .storage import check_storage
 
 ReadinessProbe = Callable[[Settings], dict[str, object]]
+logger = logging.getLogger(__name__)
 
 
 def _connection_test_request(capability: Capability) -> dict[str, object]:
@@ -240,6 +251,84 @@ def create_app(
         if settings.app_env == "test"
         else PostgresNoteSearchSessionStore(settings)
     )
+    app.state.runtime_metrics: RuntimeMetricsSink = (
+        RuntimeMetrics() if settings.app_env == "test" else PostgresRuntimeMetrics(settings)
+    )
+
+    def record_ai_result(
+        capability: Capability,
+        result: AIResult,
+        started: float,
+        *,
+        is_test: bool = False,
+    ) -> None:
+        try:
+            app.state.runtime_metrics.record_ai(
+                capability,
+                succeeded=result.succeeded,
+                elapsed_ms=elapsed_milliseconds(started),
+                failure_category=result.failure.category if result.failure is not None else None,
+                status="available" if result.succeeded else "unavailable",
+                is_test=is_test,
+            )
+        except Exception:
+            logger.warning("runtime AI metric recording is unavailable")
+
+    def invoke_ai(
+        capability: Capability,
+        adapter: AIAdapter,
+        request: Mapping[str, object],
+        *,
+        normalize: Callable[[AIResult], AIResult] | None = None,
+        is_test: bool = False,
+    ) -> AIResult:
+        """Invoke one capability and retain only aggregate, safe runtime data."""
+
+        started = perf_counter()
+        try:
+            result = adapter.invoke(request)
+        except Exception:
+            result = safe_failure(
+                capability,
+                "unavailable",
+                deterministic=settings.ai_runtime_mode == "offline_test",
+            )
+        if not isinstance(result, AIResult):
+            result = safe_failure(
+                capability,
+                "incompatible_response",
+                deterministic=settings.ai_runtime_mode == "offline_test",
+            )
+        if normalize is not None:
+            try:
+                result = normalize(result)
+            except Exception:
+                result = safe_failure(
+                    capability,
+                    "incompatible_response",
+                    deterministic=result.deterministic,
+                )
+        record_ai_result(capability, result, started, is_test=is_test)
+        return result
+
+    @app.middleware("http")
+    async def collect_http_metrics(request: Request, call_next):
+        started = perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            try:
+                app.state.runtime_metrics.record_http(500, elapsed_milliseconds(started))
+            except Exception:
+                logger.warning("runtime HTTP metric recording is unavailable")
+            raise
+        try:
+            app.state.runtime_metrics.record_http(
+                response.status_code, elapsed_milliseconds(started)
+            )
+        except Exception:
+            logger.warning("runtime HTTP metric recording is unavailable")
+        return response
 
     def embedding_adapter_for_user(user_id: UUID):
         return build_adapters_for_user(
@@ -259,6 +348,7 @@ def create_app(
         adapter_for_user=embedding_adapter_for_user,
         config_for_user=embedding_config_for_user,
         offline=settings.ai_runtime_mode == "offline_test",
+        runtime_metrics=app.state.runtime_metrics,
     )
 
     app.add_middleware(
@@ -352,8 +442,100 @@ def create_app(
         request.app.state.auth_store.revoke(token)
 
     @app.get("/api/v1/auth/me", tags=["auth"])
-    async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
+    async def me(user: UserRecord = Depends(current_principal)) -> JSONResponse:
         return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
+
+    def admin_account(user_id: UUID) -> UserRecord:
+        for account in app.state.auth_store.list_users():
+            if account.id == user_id:
+                return account
+        from .auth import AccountNotFound
+
+        raise AccountNotFound()
+
+    def service_status(
+        capability: Capability, configured: dict[str, object]
+    ) -> dict[str, object]:
+        metrics = app.state.runtime_metrics.snapshot()["capabilities"].get(capability, {})
+        configured_count = int(configured["configured_count"])
+        if settings.ai_runtime_mode == "offline_test":
+            status_value = "available"
+        elif configured_count == 0:
+            status_value = "not_configured"
+        elif int(configured["available_count"]) > 0:
+            status_value = "available"
+        else:
+            status_value = "unavailable"
+        return {
+            "capability": capability,
+            "status": status_value,
+            "last_test_at": metrics.get("last_test_at"),
+            "failure_category": metrics.get("last_test_failure_category")
+            or metrics.get("last_failure_category"),
+            "configured_count": configured_count,
+            "metrics": {
+                "requests": int(metrics.get("requests", 0)),
+                "successes": int(metrics.get("successes", 0)),
+                "failures": int(metrics.get("failures", 0)),
+                "latency": metrics.get("latency", {"count": 0}),
+            },
+        }
+
+    def admin_services() -> list[dict[str, object]]:
+        configured = {
+            str(item["capability"]): item
+            for item in app.state.ai_config_store.summarize_for_admin()
+        }
+        return [
+            service_status(capability, configured[capability])
+            for capability in ("ocr", "embedding", "llm")
+        ]
+
+    @app.get("/api/v1/admin/users", tags=["admin"])
+    async def list_admin_accounts(
+        _admin: UserRecord = Depends(require_admin),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content={
+                "items": [
+                    public_user(account) for account in app.state.auth_store.list_users()
+                ]
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/v1/admin/users/{user_id}/enable", tags=["admin"])
+    async def enable_admin_account(
+        user_id: UUID, _admin: UserRecord = Depends(require_admin)
+    ) -> JSONResponse:
+        app.state.auth_store.set_status(user_id, "active")
+        return JSONResponse(content=public_user(admin_account(user_id)))
+
+    @app.post("/api/v1/admin/users/{user_id}/disable", tags=["admin"])
+    async def disable_admin_account(
+        user_id: UUID, _admin: UserRecord = Depends(require_admin)
+    ) -> JSONResponse:
+        app.state.auth_store.set_status(user_id, "disabled")
+        return JSONResponse(content=public_user(admin_account(user_id)))
+
+    @app.post("/api/v1/admin/users/{user_id}/reset-login", tags=["admin"], status_code=204)
+    async def reset_admin_login(
+        user_id: UUID, _admin: UserRecord = Depends(require_admin)
+    ) -> None:
+        app.state.auth_store.revoke_user_sessions(user_id)
+
+    @app.get("/api/v1/admin/observability", tags=["admin"])
+    async def admin_observability(
+        _admin: UserRecord = Depends(require_admin),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content={
+                "services": admin_services(),
+                "metrics": app.state.runtime_metrics.snapshot(),
+                "semantic_index_queue": app.state.semantic_index_store.queue_summary(),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     def serialize_category(category: Category) -> dict[str, object]:
         return {
@@ -534,8 +716,20 @@ def create_app(
                 user_id, "embedding"
             )
             if configured is None:
+                started = perf_counter()
+                record_ai_result(
+                    "embedding",
+                    safe_failure("embedding", "not_configured", deterministic=False),
+                    started,
+                )
                 return None, "embedding_not_configured"
             if app.state.ai_config_store.get_service_config(user_id, "embedding") is None:
+                started = perf_counter()
+                record_ai_result(
+                    "embedding",
+                    safe_failure("embedding", "unavailable", deterministic=False),
+                    started,
+                )
                 return None, "embedding_unavailable"
         adapters = build_adapters_for_user(
             settings,
@@ -544,14 +738,31 @@ def create_app(
             offline_responses=offline_responses,
             real_adapters=real_adapters,
         )
-        try:
-            result = adapters["embedding"].invoke({"text": query})
-        except Exception:
-            return None, "embedding_unavailable"
         config = app.state.ai_config_store.get_service_config(user_id, "embedding")
+        expected_dimension = config.dimension if config is not None else None
+
+        def normalize_embedding_result(result: AIResult) -> AIResult:
+            vector, category, recovery = embedding_vector_from_result(
+                result, expected_dimension=expected_dimension
+            )
+            if vector is None:
+                return safe_failure(
+                    "embedding",
+                    category or "unavailable",
+                    deterministic=result.deterministic,
+                    recovery_direction=recovery,
+                )
+            return result
+
+        result = invoke_ai(
+            "embedding",
+            adapters["embedding"],
+            {"text": query},
+            normalize=normalize_embedding_result,
+        )
         vector, category, _recovery = embedding_vector_from_result(
             result,
-            expected_dimension=config.dimension if config is not None else None,
+            expected_dimension=expected_dimension,
         )
         return vector, category
 
@@ -774,39 +985,43 @@ def create_app(
             offline_responses=offline_responses,
             real_adapters=real_adapters,
         )
-        try:
-            result = adapters["ocr"].invoke(request)
-        except Exception:
-            result = safe_failure(
-                "ocr",
-                "unavailable",
-                deterministic=settings.ai_runtime_mode == "offline_test",
-            )
-        if result.succeeded:
-            payload = result.payload or {}
-            text = payload.get("text")
-            blocks = payload.get("blocks")
-            if not isinstance(text, str):
-                result = safe_failure(
+
+        def normalize_ocr_result(result: AIResult) -> AIResult:
+            if result.failure is not None:
+                return result
+            payload = result.payload
+            if not isinstance(payload, Mapping) or not isinstance(payload.get("text"), str):
+                return safe_failure(
                     "ocr",
                     "incompatible_response",
                     deterministic=result.deterministic,
                 )
-            else:
-                recorded = app.state.draft_store.record_ocr(
-                    draft.id, user.id, status="success", raw_text=text,
-                    blocks=blocks if isinstance(blocks, list) else None,
-                    failure_category=None, recovery_direction=None,
+            return result
+
+        result = invoke_ai(
+            "ocr",
+            adapters["ocr"],
+            request,
+            normalize=normalize_ocr_result,
+        )
+        if result.succeeded:
+            payload = result.payload or {}
+            text = payload.get("text")
+            blocks = payload.get("blocks")
+            recorded = app.state.draft_store.record_ocr(
+                draft.id, user.id, status="success", raw_text=text,
+                blocks=blocks if isinstance(blocks, list) else None,
+                failure_category=None, recovery_direction=None,
+            )
+            if recorded is None:
+                raise DraftNotFound()
+            if not recorded.review_body:
+                recorded = app.state.draft_store.update_review(
+                    draft.id, user.id, body=text
                 )
                 if recorded is None:
                     raise DraftNotFound()
-                if not recorded.review_body:
-                    recorded = app.state.draft_store.update_review(
-                        draft.id, user.id, body=text
-                    )
-                    if recorded is None:
-                        raise DraftNotFound()
-                return recorded
+            return recorded
         failure = result.failure
         recorded = app.state.draft_store.record_ocr(
             draft.id, user.id, status="failed", raw_text=None, blocks=None,
@@ -1057,30 +1272,38 @@ def create_app(
                 offline_responses=offline_responses,
                 real_adapters=real_adapters,
             )
-            try:
-                result = adapters["llm"].invoke(
-                    {
-                        "question": payload.question,
-                        "evidence": citations,
-                        "session_context": session_context,
-                    }
-                )
-            except Exception:
-                result = safe_failure(
-                    "llm",
-                    "unavailable",
-                    deterministic=settings.ai_runtime_mode == "offline_test",
-                )
-            if result.succeeded and isinstance(result.payload, Mapping):
-                text = result.payload.get("text")
-                if isinstance(text, str) and text.strip():
-                    answer = text.strip()
-                else:
-                    result = safe_failure(
+            def normalize_llm_result(result: AIResult) -> AIResult:
+                if result.failure is not None:
+                    return result
+                response_payload = result.payload
+                if not isinstance(response_payload, Mapping):
+                    return safe_failure(
                         "llm",
                         "incompatible_response",
                         deterministic=result.deterministic,
                     )
+                response_text = response_payload.get("text")
+                if not isinstance(response_text, str) or not response_text.strip():
+                    return safe_failure(
+                        "llm",
+                        "incompatible_response",
+                        deterministic=result.deterministic,
+                    )
+                return result
+
+            result = invoke_ai(
+                "llm",
+                adapters["llm"],
+                {
+                    "question": payload.question,
+                    "evidence": citations,
+                    "session_context": session_context,
+                },
+                normalize=normalize_llm_result,
+            )
+            if result.succeeded:
+                response_payload = result.payload or {}
+                answer = str(response_payload["text"]).strip()
             if answer is None:
                 public = public_ai_result(result)
                 failure = public.get("failure")
@@ -1357,6 +1580,7 @@ def create_app(
         payload: AIServiceConfigInput,
         user: UserRecord = Depends(current_user),
     ) -> JSONResponse:
+        started = perf_counter()
         existing = app.state.ai_config_store.get_service_config_for_connection_test(
             user.id, capability
         )
@@ -1377,6 +1601,12 @@ def create_app(
             deterministic=settings.ai_runtime_mode == "offline_test",
         )
         if validation_failure is not None:
+            record_ai_result(
+                capability,
+                validation_failure,
+                started,
+                is_test=True,
+            )
             public = public_ai_result(validation_failure)
             public["status"] = "unavailable"
             public["test_kind"] = (
@@ -1396,7 +1626,12 @@ def create_app(
                 real_services=candidate_services,
                 real_adapters=app.state.real_adapters,
             )
-        result = adapters[capability].invoke(_connection_test_request(capability))
+        result = invoke_ai(
+            capability,
+            adapters[capability],
+            _connection_test_request(capability),
+            is_test=True,
+        )
         public = public_ai_result(result)
         public["status"] = "available" if result.succeeded else "unavailable"
         public["test_kind"] = "deterministic" if result.deterministic else "real"
@@ -1459,6 +1694,10 @@ def create_app(
         @app.post("/api/v1/test/auth/users/{user_id}/enable", tags=["test"], status_code=204)
         async def enable_test_account(user_id: UUID) -> None:
             app.state.auth_store.set_status(user_id, "active")
+
+        @app.post("/api/v1/test/auth/users/{user_id}/promote-admin", tags=["test"], status_code=204)
+        async def promote_test_account(user_id: UUID) -> None:
+            app.state.auth_store.set_role(user_id, "admin")
 
         def serialize_owned_resource(resource) -> dict[str, str]:
             return {"id": str(resource.id), "value": resource.value}
@@ -1541,14 +1780,7 @@ def create_app(
                 )
             else:
                 adapters = app.state.ai_adapters
-            try:
-                result = adapters[capability].invoke(payload)
-            except Exception:
-                result = safe_failure(
-                    capability,
-                    "unavailable",
-                    deterministic=settings.ai_runtime_mode == "offline_test",
-                )
+            result = invoke_ai(capability, adapters[capability], payload)
             return public_ai_result(result)
 
     return app
