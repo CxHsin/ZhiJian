@@ -32,6 +32,22 @@ h2 { margin-top: 0; color: #172033; }
 .panel p { margin: 0; color: #69778c; line-height: 1.6; }
 .auth-panel form { width: min(100%, 420px); }
 .account-bar strong { display: block; margin-top: 8px; color: #172033; }
+.notes-panel { display: block; }
+.notes-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.notes-heading h2 { margin: 8px 0; }
+.notes-layout { display: grid; grid-template-columns: minmax(190px, 0.8fr) minmax(0, 1.5fr); gap: 20px; margin-top: 24px; }
+.note-list { display: grid; align-content: start; gap: 9px; padding: 16px; border-radius: 13px; background: #f5f8fa; }
+.note-list-item { display: grid; gap: 5px; width: 100%; padding: 12px; text-align: left; color: #31526a; background: transparent; border: 1px solid transparent; }
+.note-list-item:hover, .note-list-item.selected { border-color: #b9d0dc; background: #e9f2f6; }
+.note-list-item strong { overflow: hidden; color: #243044; text-overflow: ellipsis; white-space: nowrap; }
+.note-list-item span { color: #8894a6; font-size: 0.75rem; font-weight: 500; }
+.empty-note-list { margin: 8px 0 0; }
+.note-editor { padding: 4px 0; }
+.note-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.note-editor-heading h3 { margin: 8px 0 0; color: #172033; }
+textarea { width: 100%; resize: vertical; border: 1px solid #ccd5e0; border-radius: 9px; padding: 10px 11px; color: #243044; background: #fff; font: inherit; line-height: 1.6; }
+textarea:focus { outline: 3px solid rgba(48, 119, 158, 0.18); border-color: #30779e; }
+.form-success { margin-top: 12px !important; color: #16795a !important; font-size: 0.9rem; }
 .config-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
 .config-card { padding: 22px; }
 .wizard { display: block; }
@@ -61,5 +77,6 @@ button.danger { color: #9b3d3d; background: #fff0f0; }
   .shell { width: min(100% - 28px, 560px); padding: 32px 0; }
   .cards { grid-template-columns: 1fr; }
   .panel { align-items: stretch; flex-direction: column; }
+  .notes-layout { grid-template-columns: 1fr; }
   .config-grid { grid-template-columns: 1fr; }
 }

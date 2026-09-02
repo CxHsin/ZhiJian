@@ -48,6 +48,19 @@ export type AuthResponse = {
   expires_in: number;
 };
 
+export type FormalNote = {
+  id: string;
+  title: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type NoteInput = {
+  title: string;
+  body: string;
+};
+
 export type AIConfiguration = {
   id: string;
   capability: "ocr" | "embedding" | "llm";
@@ -157,6 +170,35 @@ export const login = (email: string, password: string): Promise<AuthResponse> =>
   requestJson<AuthResponse>("/auth/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
+  });
+
+export const getNotes = (token: string): Promise<{ items: FormalNote[] }> =>
+  requestJson<{ items: FormalNote[] }>("/notes", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const createNote = (token: string, input: NoteInput): Promise<FormalNote> =>
+  requestJson<FormalNote>("/notes", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+
+export const updateNote = (
+  token: string,
+  noteId: string,
+  input: NoteInput,
+): Promise<FormalNote> =>
+  requestJson<FormalNote>(`/notes/${noteId}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+
+export const deleteNote = (token: string, noteId: string): Promise<void> =>
+  requestJson<void>(`/notes/${noteId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
   });
 
 export const getAIConfigurations = (token: string): Promise<{ items: AIConfiguration[] }> =>

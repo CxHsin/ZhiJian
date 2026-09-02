@@ -2,7 +2,10 @@ import { FormEvent, useEffect, useState } from "react";
 
 import {
   ApiError,
+  createNote,
+  deleteNote,
   deleteAIConfiguration,
+  getNotes,
   getAICapabilities,
   getAIServiceAdapters,
   getAIConfigurations,
@@ -12,12 +15,15 @@ import {
   register,
   saveAIConfiguration,
   testAIConfiguration,
+  updateNote,
   type AIConnectionTestResult,
   type AIConfiguration,
   type AIConfigurationInput,
   type AICapabilityStatus,
   type AIServiceAdapter,
   type AuthResponse,
+  type FormalNote,
+  type NoteInput,
   type ReadyResponse,
   type RuntimeResponse,
   type User,
@@ -252,6 +258,158 @@ function ConfigCard({
   );
 }
 
+function NotesPanel({ token }: { token: string }) {
+  const [notes, setNotes] = useState<FormalNote[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setError(null);
+    getNotes(token)
+      .then((response) => {
+        if (active) setNotes(response.items);
+      })
+      .catch((loadError) => {
+        if (active) setError(errorMessage(loadError));
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  const clearEditor = () => {
+    setEditingId(null);
+    setTitle("");
+    setBody("");
+    setMessage(null);
+    setError(null);
+  };
+
+  const editNote = (note: FormalNote) => {
+    setEditingId(note.id);
+    setTitle(note.title);
+    setBody(note.body);
+    setMessage(null);
+    setError(null);
+  };
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    const input: NoteInput = { title, body };
+    try {
+      const saved = editingId
+        ? await updateNote(token, editingId, input)
+        : await createNote(token, input);
+      setNotes((current) => {
+        const withoutSaved = current.filter((note) => note.id !== saved.id);
+        return [saved, ...withoutSaved];
+      });
+      setEditingId(saved.id);
+      setTitle(saved.title);
+      setBody(saved.body);
+      setMessage(editingId ? "正式笔记已更新" : "正式笔记已保存");
+    } catch (saveError) {
+      setError(errorMessage(saveError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!editingId || !window.confirm("确定删除这条正式笔记吗？删除后不可恢复。")) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await deleteNote(token, editingId);
+      setNotes((current) => current.filter((note) => note.id !== editingId));
+      clearEditor();
+      setMessage("正式笔记已删除");
+    } catch (deleteError) {
+      setError(errorMessage(deleteError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel notes-panel" aria-label="正式笔记">
+      <div className="notes-heading">
+        <div>
+          <span className="label">正式笔记</span>
+          <h2>直接记录已确认的知识</h2>
+          <p>无需图片或 AI 服务，也可以创建、编辑和浏览自己的正式笔记。</p>
+        </div>
+        <button type="button" className="secondary" onClick={clearEditor} disabled={busy}>新建笔记</button>
+      </div>
+      <div className="notes-layout">
+        <aside className="note-list" aria-label="正式笔记列表">
+          <span className="label">我的笔记（{notes.length}）</span>
+          {notes.length === 0 ? (
+            <p className="muted empty-note-list">还没有正式笔记。</p>
+          ) : (
+            notes.map((note) => (
+              <button
+                type="button"
+                className={`note-list-item${editingId === note.id ? " selected" : ""}`}
+                key={note.id}
+                onClick={() => editNote(note)}
+              >
+                <strong>{note.title}</strong>
+                <span>{new Date(note.updated_at).toLocaleString("zh-CN")}</span>
+              </button>
+            ))
+          )}
+        </aside>
+        <form className="note-editor" onSubmit={submit}>
+          <div className="note-editor-heading">
+            <div>
+              <span className="label">{editingId ? "编辑正式笔记" : "新建正式笔记"}</span>
+              <h3>{editingId ? "确认最新内容" : "记录一条新知识"}</h3>
+            </div>
+            {editingId && <button type="button" className="secondary danger" onClick={remove} disabled={busy}>删除</button>}
+          </div>
+          <label>
+            标题
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              maxLength={200}
+              placeholder="例如：项目复盘要点"
+              required
+            />
+          </label>
+          <label>
+            正文
+            <textarea
+              value={body}
+              onChange={(event) => setBody(event.target.value)}
+              maxLength={100000}
+              rows={10}
+              placeholder="输入经过确认的正文内容"
+              required
+            />
+          </label>
+          {message && <p className="form-success">{message}</p>}
+          {error && <p className="form-error">{error}</p>}
+          <div className="actions">
+            <button type="submit" disabled={busy}>{busy ? "保存中…" : "保存正式笔记"}</button>
+            {editingId && <button type="button" className="secondary" onClick={clearEditor} disabled={busy}>取消编辑</button>}
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+}
+
 function App() {
   const [state, setState] = useState<LoadState>({ runtime: null, ready: null, error: null });
   const [user, setUser] = useState<User | null>(null);
@@ -366,9 +524,9 @@ function App() {
   return (
     <main className="shell">
       <section className="hero">
-        <p className="eyebrow">WAYFINDER · T05</p>
+        <p className="eyebrow">WAYFINDER · T06</p>
         <h1>知笺</h1>
-        <p className="subtitle">本地运行的 OCR 与语义检索笔记系统</p>
+        <p className="subtitle">本地运行的正式笔记管理系统</p>
       </section>
 
       {state.error && <p className="banner error">后端暂不可用：{state.error}</p>}
@@ -422,6 +580,7 @@ function App() {
               <button className="secondary" onClick={logout}>退出登录</button>
             </div>
           </section>
+          <NotesPanel token={token} />
           {wizardOpen ? (
             <section className="panel wizard" aria-label="AI 服务配置向导">
               <div className="wizard-heading">

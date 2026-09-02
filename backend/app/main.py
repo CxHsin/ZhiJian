@@ -41,6 +41,14 @@ from .auth import (
 from .config import Settings, get_settings
 from .errors import PublicApiError, StartupDependencyError
 from .migrations import check_database
+from .notes import (
+    FormalNote,
+    InMemoryNoteStore,
+    NoteInput,
+    NoteNotFound,
+    NoteStore,
+    PostgresNoteStore,
+)
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
 from .service_config import (
@@ -103,6 +111,7 @@ def create_app(
     real_services: RealServiceConfigs | None = None,
     real_adapters: Mapping[Capability, AIAdapter] | None = None,
     auth_store: AuthStore | None = None,
+    note_store: NoteStore | None = None,
     owned_resource_store: OwnedResourceStore | None = None,
     ai_config_store: AIConfigStore | None = None,
     protection_key_provider: ProtectionKeyProvider | None = None,
@@ -132,6 +141,9 @@ def create_app(
     app.state.readiness_probe = readiness_probe
     app.state.auth_store = auth_store or (
         InMemoryAuthStore() if settings.app_env == "test" else PostgresAuthStore(settings)
+    )
+    app.state.note_store = note_store or (
+        InMemoryNoteStore() if settings.app_env == "test" else PostgresNoteStore(settings)
     )
     app.state.owned_resource_store = owned_resource_store or OwnedResourceStore()
     app.state.ai_config_store = ai_config_store or (
@@ -240,6 +252,67 @@ def create_app(
     @app.get("/api/v1/auth/me", tags=["auth"])
     async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
         return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
+
+    def serialize_note(note: FormalNote) -> dict[str, str]:
+        return {
+            "id": str(note.id),
+            "title": note.title,
+            "body": note.body,
+            "created_at": note.created_at.isoformat(),
+            "updated_at": note.updated_at.isoformat(),
+        }
+
+    def require_note(note_id: UUID, user: UserRecord) -> FormalNote:
+        note = app.state.note_store.get_for_owner(note_id, user.id)
+        if note is None:
+            raise NoteNotFound()
+        return note
+
+    @app.post("/api/v1/notes", tags=["notes"], status_code=status.HTTP_201_CREATED)
+    async def create_note(
+        payload: NoteInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, str]:
+        note = app.state.note_store.create_for_owner(user.id, payload)
+        return serialize_note(note)
+
+    @app.get("/api/v1/notes", tags=["notes"])
+    async def list_notes(
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, list[dict[str, str]]]:
+        notes = app.state.note_store.list_for_owner(user.id)
+        return {"items": [serialize_note(note) for note in notes]}
+
+    @app.get("/api/v1/notes/{note_id}", tags=["notes"])
+    async def get_note(
+        note_id: UUID,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, str]:
+        return serialize_note(require_note(note_id, user))
+
+    @app.put("/api/v1/notes/{note_id}", tags=["notes"])
+    async def update_note(
+        note_id: UUID,
+        payload: NoteInput,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, str]:
+        require_note(note_id, user)
+        updated = app.state.note_store.update_for_owner(note_id, user.id, payload)
+        if updated is None:
+            raise NoteNotFound()
+        return serialize_note(updated)
+
+    @app.delete(
+        "/api/v1/notes/{note_id}",
+        tags=["notes"],
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def delete_note(
+        note_id: UUID,
+        user: UserRecord = Depends(current_user),
+    ) -> None:
+        if not app.state.note_store.delete_for_owner(note_id, user.id):
+            raise NoteNotFound()
 
     @app.get("/api/v1/ai-configurations", tags=["ai-configurations"])
     async def list_ai_configurations(user: UserRecord = Depends(current_user)) -> JSONResponse:
