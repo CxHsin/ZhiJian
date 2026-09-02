@@ -30,6 +30,7 @@ from .ai import (
     safe_failure,
     validate_service_config,
 )
+from .audit import AuditEvent, AuditOutcome, AuditStore, InMemoryAuditStore, PostgresAuditStore
 from .auth import (
     AuthStore,
     Credentials,
@@ -185,6 +186,7 @@ def create_app(
     protection_key_provider: ProtectionKeyProvider | None = None,
     semantic_index_store: SemanticIndexStore | None = None,
     note_search_session_store: NoteSearchSessionStore | None = None,
+    audit_store: AuditStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -251,9 +253,67 @@ def create_app(
         if settings.app_env == "test"
         else PostgresNoteSearchSessionStore(settings)
     )
+    app.state.audit_store = audit_store or (
+        InMemoryAuditStore() if settings.app_env == "test" else PostgresAuditStore(settings)
+    )
+    app.state.audit_fallback_store = InMemoryAuditStore()
     app.state.runtime_metrics: RuntimeMetricsSink = (
         RuntimeMetrics() if settings.app_env == "test" else PostgresRuntimeMetrics(settings)
     )
+
+    def record_audit(
+        *,
+        actor: UserRecord | None,
+        action: str,
+        object_id: UUID | str,
+        outcome: AuditOutcome,
+        metadata: Mapping[str, object] | None = None,
+    ) -> None:
+        """Record safe operational events without making them a request dependency."""
+
+        try:
+            app.state.audit_store.record(
+                actor=str(actor.id) if actor is not None else "anonymous",
+                action=action,
+                object_id=str(object_id),
+                outcome=outcome,
+                metadata=metadata,
+            )
+        except Exception:
+            logger.warning(
+                "audit persistence is unavailable; verify audit database connectivity"
+            )
+            try:
+                app.state.audit_fallback_store.record(
+                    actor=str(actor.id) if actor is not None else "anonymous",
+                    action=action,
+                    object_id=str(object_id),
+                    outcome=outcome,
+                    metadata=metadata,
+                )
+            except Exception:
+                logger.warning("audit fallback recording is unavailable")
+
+    def list_audit_events(limit: int) -> list[AuditEvent]:
+        try:
+            primary = app.state.audit_store.list_recent(limit)
+        except Exception:
+            logger.warning(
+                "audit retrieval is unavailable; verify audit database connectivity"
+            )
+            primary = []
+        try:
+            fallback = app.state.audit_fallback_store.list_recent(limit)
+        except Exception:
+            logger.warning("audit fallback retrieval is unavailable")
+            fallback = []
+        if not fallback:
+            return primary
+        return sorted(
+            [*primary, *fallback],
+            key=lambda event: (event.occurred_at, str(event.id)),
+            reverse=True,
+        )[:limit]
 
     def record_ai_result(
         capability: Capability,
@@ -426,7 +486,23 @@ def create_app(
 
     @app.post("/api/v1/auth/login", tags=["auth"])
     async def login(credentials: Credentials) -> JSONResponse:
-        session = app.state.auth_store.login(credentials.email, credentials.password)
+        try:
+            session = app.state.auth_store.login(credentials.email, credentials.password)
+        except PublicApiError as exc:
+            record_audit(
+                actor=None,
+                action="auth.login",
+                object_id="unknown",
+                outcome="failure",
+                metadata={"reason": exc.code},
+            )
+            raise
+        record_audit(
+            actor=session.user,
+            action="auth.login",
+            object_id=session.user.id,
+            outcome="success",
+        )
         return JSONResponse(
             content=auth_response(session),
             headers={"Cache-Control": "no-store"},
@@ -437,9 +513,25 @@ def create_app(
         request: Request,
         authorization: str | None = Header(default=None),
     ) -> None:
-        token = extract_bearer_token(authorization)
-        request.app.state.auth_store.resolve(token)
-        request.app.state.auth_store.revoke(token)
+        try:
+            token = extract_bearer_token(authorization)
+            user = request.app.state.auth_store.resolve(token)
+            request.app.state.auth_store.revoke(token)
+        except PublicApiError as exc:
+            record_audit(
+                actor=None,
+                action="auth.logout",
+                object_id="unknown",
+                outcome="failure",
+                metadata={"reason": exc.code},
+            )
+            raise
+        record_audit(
+            actor=user,
+            action="auth.logout",
+            object_id=user.id,
+            outcome="success",
+        )
 
     @app.get("/api/v1/auth/me", tags=["auth"])
     async def me(user: UserRecord = Depends(current_principal)) -> JSONResponse:
@@ -495,12 +587,19 @@ def create_app(
     async def list_admin_accounts(
         _admin: UserRecord = Depends(require_admin),
     ) -> JSONResponse:
+        payload = {
+            "items": [
+                public_user(account) for account in app.state.auth_store.list_users()
+            ]
+        }
+        record_audit(
+            actor=_admin,
+            action="admin.accounts.list",
+            object_id="accounts",
+            outcome="success",
+        )
         return JSONResponse(
-            content={
-                "items": [
-                    public_user(account) for account in app.state.auth_store.list_users()
-                ]
-            },
+            content=payload,
             headers={"Cache-Control": "no-store"},
         )
 
@@ -508,32 +607,139 @@ def create_app(
     async def enable_admin_account(
         user_id: UUID, _admin: UserRecord = Depends(require_admin)
     ) -> JSONResponse:
-        app.state.auth_store.set_status(user_id, "active")
-        return JSONResponse(content=public_user(admin_account(user_id)))
+        try:
+            app.state.auth_store.set_status(user_id, "active")
+            account = admin_account(user_id)
+        except PublicApiError as exc:
+            record_audit(
+                actor=_admin,
+                action="admin.account.enable",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"reason": exc.code},
+            )
+            raise
+        except Exception:
+            record_audit(
+                actor=_admin,
+                action="admin.account.enable",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"resource_type": "account"},
+            )
+            raise
+        record_audit(
+            actor=_admin,
+            action="admin.account.enable",
+            object_id=user_id,
+            outcome="success",
+            metadata={"resource_type": "account"},
+        )
+        return JSONResponse(content=public_user(account))
 
     @app.post("/api/v1/admin/users/{user_id}/disable", tags=["admin"])
     async def disable_admin_account(
         user_id: UUID, _admin: UserRecord = Depends(require_admin)
     ) -> JSONResponse:
-        app.state.auth_store.set_status(user_id, "disabled")
-        return JSONResponse(content=public_user(admin_account(user_id)))
+        try:
+            app.state.auth_store.set_status(user_id, "disabled")
+            account = admin_account(user_id)
+        except PublicApiError as exc:
+            record_audit(
+                actor=_admin,
+                action="admin.account.disable",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"reason": exc.code},
+            )
+            raise
+        except Exception:
+            record_audit(
+                actor=_admin,
+                action="admin.account.disable",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"resource_type": "account"},
+            )
+            raise
+        record_audit(
+            actor=_admin,
+            action="admin.account.disable",
+            object_id=user_id,
+            outcome="success",
+            metadata={"resource_type": "account"},
+        )
+        return JSONResponse(content=public_user(account))
 
     @app.post("/api/v1/admin/users/{user_id}/reset-login", tags=["admin"], status_code=204)
     async def reset_admin_login(
         user_id: UUID, _admin: UserRecord = Depends(require_admin)
     ) -> None:
-        app.state.auth_store.revoke_user_sessions(user_id)
+        try:
+            app.state.auth_store.revoke_user_sessions(user_id)
+        except PublicApiError as exc:
+            record_audit(
+                actor=_admin,
+                action="admin.session.reset",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"reason": exc.code},
+            )
+            raise
+        except Exception:
+            record_audit(
+                actor=_admin,
+                action="admin.session.reset",
+                object_id=user_id,
+                outcome="failure",
+                metadata={"resource_type": "session"},
+            )
+            raise
+        record_audit(
+            actor=_admin,
+            action="admin.session.reset",
+            object_id=user_id,
+            outcome="success",
+            metadata={"resource_type": "session"},
+        )
 
     @app.get("/api/v1/admin/observability", tags=["admin"])
     async def admin_observability(
         _admin: UserRecord = Depends(require_admin),
     ) -> JSONResponse:
+        payload = {
+            "services": admin_services(),
+            "metrics": app.state.runtime_metrics.snapshot(),
+            "semantic_index_queue": app.state.semantic_index_store.queue_summary(),
+        }
+        record_audit(
+            actor=_admin,
+            action="admin.observability.view",
+            object_id="observability",
+            outcome="success",
+        )
         return JSONResponse(
-            content={
-                "services": admin_services(),
-                "metrics": app.state.runtime_metrics.snapshot(),
-                "semantic_index_queue": app.state.semantic_index_store.queue_summary(),
-            },
+            content=payload,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/admin/audit-events", tags=["admin"])
+    async def list_admin_audit_events(
+        limit: int = Query(default=100, ge=1, le=100),
+        _admin: UserRecord = Depends(require_admin),
+    ) -> JSONResponse:
+        payload = {
+            "items": [event.to_payload() for event in list_audit_events(limit)]
+        }
+        record_audit(
+            actor=_admin,
+            action="admin.audit.view",
+            object_id="audit_events",
+            outcome="success",
+            metadata={"resource_type": "audit_event"},
+        )
+        return JSONResponse(
+            content=payload,
             headers={"Cache-Control": "no-store"},
         )
 
@@ -1392,15 +1598,42 @@ def create_app(
         note_id: UUID,
         user: UserRecord = Depends(current_user),
     ) -> dict[str, object]:
-        note = require_note(note_id, user)
-        current_index = app.state.semantic_index_store.get_for_owner(note_id, user.id)
-        if current_index is None or current_index.status not in {
-            "failed",
-            "invalid",
-            "unavailable",
-        }:
-            raise SemanticIndexRetryNotAllowed()
-        app.state.semantic_index_store.enqueue(note)
+        try:
+            note = require_note(note_id, user)
+            current_index = app.state.semantic_index_store.get_for_owner(note_id, user.id)
+            if current_index is None or current_index.status not in {
+                "failed",
+                "invalid",
+                "unavailable",
+            }:
+                raise SemanticIndexRetryNotAllowed()
+        except PublicApiError as exc:
+            record_audit(
+                actor=user,
+                action="semantic_index.retry",
+                object_id=note_id,
+                outcome="failure",
+                metadata={"reason": exc.code, "resource_type": "semantic_index"},
+            )
+            raise
+        try:
+            app.state.semantic_index_store.enqueue(note)
+        except Exception:
+            record_audit(
+                actor=user,
+                action="semantic_index.retry",
+                object_id=note_id,
+                outcome="failure",
+                metadata={"resource_type": "semantic_index"},
+            )
+            raise
+        record_audit(
+            actor=user,
+            action="semantic_index.retry",
+            object_id=note_id,
+            outcome="success",
+            metadata={"resource_type": "semantic_index", "status": "queued"},
+        )
         return serialize_note(note)
 
     @app.delete(
@@ -1580,6 +1813,22 @@ def create_app(
         payload: AIServiceConfigInput,
         user: UserRecord = Depends(current_user),
     ) -> JSONResponse:
+        def audit_test_result(result: AIResult) -> None:
+            metadata: dict[str, object] = {
+                "capability": capability,
+                "test_kind": "deterministic" if result.deterministic else "real",
+                "status": "available" if result.succeeded else "unavailable",
+            }
+            if result.failure is not None:
+                metadata["failure_category"] = result.failure.category
+            record_audit(
+                actor=user,
+                action="ai.configuration.test",
+                object_id=capability,
+                outcome="success" if result.succeeded else "failure",
+                metadata=metadata,
+            )
+
         started = perf_counter()
         existing = app.state.ai_config_store.get_service_config_for_connection_test(
             user.id, capability
@@ -1607,6 +1856,7 @@ def create_app(
                 started,
                 is_test=True,
             )
+            audit_test_result(validation_failure)
             public = public_ai_result(validation_failure)
             public["status"] = "unavailable"
             public["test_kind"] = (
@@ -1632,6 +1882,7 @@ def create_app(
             _connection_test_request(capability),
             is_test=True,
         )
+        audit_test_result(result)
         public = public_ai_result(result)
         public["status"] = "available" if result.succeeded else "unavailable"
         public["test_kind"] = "deterministic" if result.deterministic else "real"
@@ -1643,25 +1894,51 @@ def create_app(
         payload: AIServiceConfigInput,
         user: UserRecord = Depends(current_user),
     ) -> JSONResponse:
-        previous = (
-            app.state.ai_config_store.get_service_config_for_connection_test(
-                user.id, "embedding"
+        try:
+            previous = (
+                app.state.ai_config_store.get_service_config_for_connection_test(
+                    user.id, "embedding"
+                )
+                if capability == "embedding"
+                else None
             )
-            if capability == "embedding"
-            else None
+            public = app.state.ai_config_store.upsert(user.id, capability, payload)
+            if capability == "embedding":
+                current = app.state.ai_config_store.get_service_config_for_connection_test(
+                    user.id, "embedding"
+                )
+                if (
+                    previous is None
+                    or current is None
+                    or previous.model != current.model
+                    or previous.dimension != current.dimension
+                ):
+                    app.state.semantic_index_store.invalidate_for_owner(user.id)
+        except PublicApiError as exc:
+            record_audit(
+                actor=user,
+                action="ai.configuration.update",
+                object_id=capability,
+                outcome="failure",
+                metadata={"capability": capability, "reason": exc.code},
+            )
+            raise
+        except Exception:
+            record_audit(
+                actor=user,
+                action="ai.configuration.update",
+                object_id=capability,
+                outcome="failure",
+                metadata={"capability": capability},
+            )
+            raise
+        record_audit(
+            actor=user,
+            action="ai.configuration.update",
+            object_id=capability,
+            outcome="success",
+            metadata={"capability": capability},
         )
-        public = app.state.ai_config_store.upsert(user.id, capability, payload)
-        if capability == "embedding":
-            current = app.state.ai_config_store.get_service_config_for_connection_test(
-                user.id, "embedding"
-            )
-            if (
-                previous is None
-                or current is None
-                or previous.model != current.model
-                or previous.dimension != current.dimension
-            ):
-                app.state.semantic_index_store.invalidate_for_owner(user.id)
         return JSONResponse(
             content=public,
             headers={"Cache-Control": "no-store"},
@@ -1676,7 +1953,33 @@ def create_app(
         capability: Capability,
         user: UserRecord = Depends(current_user),
     ) -> None:
-        app.state.ai_config_store.delete(user.id, capability)
+        try:
+            app.state.ai_config_store.delete(user.id, capability)
+        except PublicApiError as exc:
+            record_audit(
+                actor=user,
+                action="ai.configuration.delete",
+                object_id=capability,
+                outcome="failure",
+                metadata={"capability": capability, "reason": exc.code},
+            )
+            raise
+        except Exception:
+            record_audit(
+                actor=user,
+                action="ai.configuration.delete",
+                object_id=capability,
+                outcome="failure",
+                metadata={"capability": capability},
+            )
+            raise
+        record_audit(
+            actor=user,
+            action="ai.configuration.delete",
+            object_id=capability,
+            outcome="success",
+            metadata={"capability": capability},
+        )
 
     if settings.app_env == "test":
 
