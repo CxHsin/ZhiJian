@@ -54,6 +54,40 @@ export type FormalNote = {
   body: string;
   created_at: string;
   updated_at: string;
+  image?: ImageMetadata;
+  latest_ocr_text?: string | null;
+  latest_ocr_blocks?: Array<Record<string, unknown>> | null;
+};
+
+export type ImageMetadata = {
+  id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  sha256: string;
+  storage_key?: string;
+};
+
+export type OCRAttempt = {
+  status: "success" | "failed";
+  text: string | null;
+  blocks: Array<Record<string, unknown>> | null;
+  failure?: {
+    category: string;
+    recovery_direction: string;
+  };
+};
+
+export type NoteDraft = {
+  id: string;
+  title: string;
+  review_body: string;
+  status: "draft" | "formalized";
+  image: ImageMetadata;
+  ocr: OCRAttempt | null;
+  formal_note_id: string | null;
+  created_at: string;
+  updated_at: string;
 };
 
 export type NoteInput = {
@@ -157,6 +191,24 @@ async function getJson<T>(path: string): Promise<T> {
   return requestJson<T>(path);
 }
 
+async function requestFormData<T>(path: string, formData: FormData, token: string): Promise<T> {
+  const response = await fetch(`${apiBase}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+  });
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      // Preserve the status even when the dependency failure has no JSON body.
+    }
+    throw new ApiError(`请求失败（${response.status}）`, response.status, body);
+  }
+  return response.json() as Promise<T>;
+}
+
 export const getReady = (): Promise<ReadyResponse> => getJson<ReadyResponse>("/health/ready");
 export const getRuntime = (): Promise<RuntimeResponse> => getJson<RuntimeResponse>("/system/runtime");
 
@@ -199,6 +251,55 @@ export const deleteNote = (token: string, noteId: string): Promise<void> =>
   requestJson<void>(`/notes/${noteId}`, {
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getNoteDrafts = (token: string): Promise<{ items: NoteDraft[] }> =>
+  requestJson<{ items: NoteDraft[] }>("/note-drafts", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const uploadNoteDraft = (token: string, file: File): Promise<NoteDraft> => {
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestFormData<NoteDraft>("/note-drafts", formData, token);
+};
+
+export const getNoteDraftImage = async (token: string, draftId: string): Promise<string> => {
+  const response = await fetch(`${apiBase}/note-drafts/${draftId}/image`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    throw new ApiError(`请求失败（${response.status}）`, response.status, null);
+  }
+  return URL.createObjectURL(await response.blob());
+};
+
+export const updateNoteDraft = (
+  token: string,
+  draftId: string,
+  input: { title?: string; body?: string },
+): Promise<NoteDraft> =>
+  requestJson<NoteDraft>(`/note-drafts/${draftId}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+
+export const retryNoteDraftOCR = (token: string, draftId: string): Promise<NoteDraft> =>
+  requestJson<NoteDraft>(`/note-drafts/${draftId}/ocr`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const formalizeNoteDraft = (
+  token: string,
+  draftId: string,
+  input: { title: string; body: string },
+): Promise<FormalNote> =>
+  requestJson<FormalNote>(`/note-drafts/${draftId}/formalize`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
   });
 
 export const getAIConfigurations = (token: string): Promise<{ items: AIConfiguration[] }> =>

@@ -26,7 +26,6 @@ class NoteInput(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=100_000)
-
     @field_validator("title")
     @classmethod
     def normalize_title(cls, value: str) -> str:
@@ -43,6 +42,19 @@ class NoteInput(BaseModel):
         return value
 
 
+class StoredNoteInput(NoteInput):
+    """Internal note payload carrying server-owned image and OCR metadata."""
+
+    source_image_id: UUID | None = None
+    source_image_storage_key: str | None = None
+    source_image_filename: str | None = Field(default=None, max_length=255)
+    source_image_content_type: str | None = Field(default=None, max_length=100)
+    source_image_size: int | None = Field(default=None, ge=1)
+    source_image_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    latest_ocr_text: str | None = Field(default=None, max_length=100_000)
+    latest_ocr_blocks: list[dict[str, object]] | None = None
+
+
 @dataclass(frozen=True)
 class FormalNote:
     id: UUID
@@ -51,6 +63,14 @@ class FormalNote:
     body: str
     created_at: datetime
     updated_at: datetime
+    source_image_id: UUID | None = None
+    source_image_storage_key: str | None = None
+    source_image_filename: str | None = None
+    source_image_content_type: str | None = None
+    source_image_size: int | None = None
+    source_image_sha256: str | None = None
+    latest_ocr_text: str | None = None
+    latest_ocr_blocks: list[dict[str, object]] | None = None
 
 
 class NoteStore(Protocol):
@@ -85,7 +105,22 @@ class InMemoryNoteStore:
 
     def create_for_owner(self, owner_id: UUID, payload: NoteInput) -> FormalNote:
         now = datetime.now(UTC)
-        note = FormalNote(uuid4(), owner_id, payload.title, payload.body, now, now)
+        note = FormalNote(
+            uuid4(),
+            owner_id,
+            payload.title,
+            payload.body,
+            now,
+            now,
+            _optional_payload_value(payload, "source_image_id"),
+            _optional_payload_value(payload, "source_image_storage_key"),
+            _optional_payload_value(payload, "source_image_filename"),
+            _optional_payload_value(payload, "source_image_content_type"),
+            _optional_payload_value(payload, "source_image_size"),
+            _optional_payload_value(payload, "source_image_sha256"),
+            _optional_payload_value(payload, "latest_ocr_text"),
+            _optional_payload_value(payload, "latest_ocr_blocks"),
+        )
         with self._lock:
             self._notes[note.id] = note
         return note
@@ -116,6 +151,46 @@ class InMemoryNoteStore:
                 body=payload.body,
                 created_at=current.created_at,
                 updated_at=datetime.now(UTC),
+                source_image_id=(
+                    _optional_payload_value(payload, "source_image_id")
+                    if _optional_payload_value(payload, "source_image_id") is not None
+                    else current.source_image_id
+                ),
+                source_image_storage_key=(
+                    _optional_payload_value(payload, "source_image_storage_key")
+                    if _optional_payload_value(payload, "source_image_storage_key") is not None
+                    else current.source_image_storage_key
+                ),
+                source_image_filename=(
+                    _optional_payload_value(payload, "source_image_filename")
+                    if _optional_payload_value(payload, "source_image_filename") is not None
+                    else current.source_image_filename
+                ),
+                source_image_content_type=(
+                    _optional_payload_value(payload, "source_image_content_type")
+                    if _optional_payload_value(payload, "source_image_content_type") is not None
+                    else current.source_image_content_type
+                ),
+                source_image_size=(
+                    _optional_payload_value(payload, "source_image_size")
+                    if _optional_payload_value(payload, "source_image_size") is not None
+                    else current.source_image_size
+                ),
+                source_image_sha256=(
+                    _optional_payload_value(payload, "source_image_sha256")
+                    if _optional_payload_value(payload, "source_image_sha256") is not None
+                    else current.source_image_sha256
+                ),
+                latest_ocr_text=(
+                    _optional_payload_value(payload, "latest_ocr_text")
+                    if _optional_payload_value(payload, "latest_ocr_text") is not None
+                    else current.latest_ocr_text
+                ),
+                latest_ocr_blocks=(
+                    _optional_payload_value(payload, "latest_ocr_blocks")
+                    if _optional_payload_value(payload, "latest_ocr_blocks") is not None
+                    else current.latest_ocr_blocks
+                ),
             )
             self._notes[note_id] = updated
             return updated
@@ -154,12 +229,23 @@ class PostgresNoteStore:
             body=str(row[3]),
             created_at=row[4],
             updated_at=row[5],
+            source_image_id=UUID(str(row[6])) if row[6] is not None else None,
+            source_image_storage_key=str(row[7]) if row[7] is not None else None,
+            source_image_filename=str(row[8]) if row[8] is not None else None,
+            source_image_content_type=str(row[9]) if row[9] is not None else None,
+            source_image_size=int(row[10]) if row[10] is not None else None,
+            source_image_sha256=str(row[11]) if row[11] is not None else None,
+            latest_ocr_text=str(row[12]) if row[12] is not None else None,
+            latest_ocr_blocks=row[13],
         )
 
     @staticmethod
     def _select() -> str:
         return """
-            SELECT id, user_id, title, body, created_at, updated_at
+            SELECT id, user_id, title, body, created_at, updated_at,
+                   source_image_id, source_image_storage_key, source_image_filename,
+                   source_image_content_type, source_image_size, source_image_sha256,
+                   latest_ocr_text, latest_ocr_blocks
             FROM app_formal_notes
         """
 
@@ -169,11 +255,30 @@ class PostgresNoteStore:
             with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO app_formal_notes (id, user_id, title, body)
-                    VALUES (%s, %s, %s, %s)
-                    RETURNING id, user_id, title, body, created_at, updated_at
+                    INSERT INTO app_formal_notes
+                        (id, user_id, title, body, source_image_id, source_image_storage_key,
+                         source_image_filename, source_image_content_type, source_image_size,
+                         source_image_sha256, latest_ocr_text, latest_ocr_blocks)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id, user_id, title, body, created_at, updated_at,
+                              source_image_id, source_image_storage_key, source_image_filename,
+                              source_image_content_type, source_image_size, source_image_sha256,
+                              latest_ocr_text, latest_ocr_blocks
                     """,
-                    (note_id, owner_id, payload.title, payload.body),
+                    (
+                        note_id,
+                        owner_id,
+                        payload.title,
+                        payload.body,
+                        _optional_payload_value(payload, "source_image_id"),
+                        _optional_payload_value(payload, "source_image_storage_key"),
+                        _optional_payload_value(payload, "source_image_filename"),
+                        _optional_payload_value(payload, "source_image_content_type"),
+                        _optional_payload_value(payload, "source_image_size"),
+                        _optional_payload_value(payload, "source_image_sha256"),
+                        _optional_payload_value(payload, "latest_ocr_text"),
+                        _jsonb(_optional_payload_value(payload, "latest_ocr_blocks")),
+                    ),
                 )
                 return self._note(cursor.fetchone())
 
@@ -208,11 +313,36 @@ class PostgresNoteStore:
                 cursor.execute(
                     """
                     UPDATE app_formal_notes
-                    SET title = %s, body = %s, updated_at = now()
+                    SET title = %s, body = %s,
+                        source_image_id = COALESCE(%s, source_image_id),
+                        source_image_storage_key = COALESCE(%s, source_image_storage_key),
+                        source_image_filename = COALESCE(%s, source_image_filename),
+                        source_image_content_type = COALESCE(%s, source_image_content_type),
+                        source_image_size = COALESCE(%s, source_image_size),
+                        source_image_sha256 = COALESCE(%s, source_image_sha256),
+                        latest_ocr_text = COALESCE(%s, latest_ocr_text),
+                        latest_ocr_blocks = COALESCE(%s, latest_ocr_blocks),
+                        updated_at = now()
                     WHERE id = %s AND user_id = %s
-                    RETURNING id, user_id, title, body, created_at, updated_at
+                    RETURNING id, user_id, title, body, created_at, updated_at,
+                              source_image_id, source_image_storage_key, source_image_filename,
+                              source_image_content_type, source_image_size, source_image_sha256,
+                              latest_ocr_text, latest_ocr_blocks
                     """,
-                    (payload.title, payload.body, note_id, owner_id),
+                    (
+                        payload.title,
+                        payload.body,
+                        _optional_payload_value(payload, "source_image_id"),
+                        _optional_payload_value(payload, "source_image_storage_key"),
+                        _optional_payload_value(payload, "source_image_filename"),
+                        _optional_payload_value(payload, "source_image_content_type"),
+                        _optional_payload_value(payload, "source_image_size"),
+                        _optional_payload_value(payload, "source_image_sha256"),
+                        _optional_payload_value(payload, "latest_ocr_text"),
+                        _jsonb(_optional_payload_value(payload, "latest_ocr_blocks")),
+                        note_id,
+                        owner_id,
+                    ),
                 )
                 row = cursor.fetchone()
         return None if row is None else self._note(row)
@@ -229,3 +359,21 @@ class PostgresNoteStore:
                     (note_id, owner_id),
                 )
                 return cursor.fetchone() is not None
+
+
+def _jsonb(value: object) -> object:
+    """Adapt optional JSON values without making psycopg a test dependency."""
+
+    if value is None:
+        return None
+    try:
+        from psycopg.types.json import Jsonb
+    except ImportError:  # pragma: no cover - production dependency boundary
+        return value
+    return Jsonb(value)
+
+
+def _optional_payload_value(payload: NoteInput, name: str) -> object | None:
+    """Read server-owned metadata only when an internal payload carries it."""
+
+    return getattr(payload, name, None)

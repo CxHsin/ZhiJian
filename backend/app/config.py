@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     db_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     migrations_dir: Path = Path(__file__).resolve().parent.parent / "migrations"
     storage_root: Path = Path("./data/app")
+    max_image_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=50 * 1024 * 1024)
     run_startup_checks: bool = True
 
     ai_runtime_mode: AIRuntimeMode = "real"

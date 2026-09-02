@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Header, Request, status
+from fastapi import Depends, FastAPI, File, Header, Request, UploadFile, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -39,6 +40,20 @@ from .auth import (
     public_user,
 )
 from .config import Settings, get_settings
+from .drafts import (
+    DraftEditInput,
+    DraftNotFound,
+    DraftStore,
+    FileImageStorage,
+    FormalizeInput,
+    ImageStorage,
+    InMemoryDraftStore,
+    InMemoryImageStorage,
+    InvalidDraftTransition,
+    NoteDraft,
+    PostgresDraftStore,
+    validate_uploaded_image,
+)
 from .errors import PublicApiError, StartupDependencyError
 from .migrations import check_database
 from .notes import (
@@ -48,6 +63,7 @@ from .notes import (
     NoteNotFound,
     NoteStore,
     PostgresNoteStore,
+    StoredNoteInput,
 )
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
@@ -112,6 +128,8 @@ def create_app(
     real_adapters: Mapping[Capability, AIAdapter] | None = None,
     auth_store: AuthStore | None = None,
     note_store: NoteStore | None = None,
+    draft_store: DraftStore | None = None,
+    image_storage: ImageStorage | None = None,
     owned_resource_store: OwnedResourceStore | None = None,
     ai_config_store: AIConfigStore | None = None,
     protection_key_provider: ProtectionKeyProvider | None = None,
@@ -144,6 +162,12 @@ def create_app(
     )
     app.state.note_store = note_store or (
         InMemoryNoteStore() if settings.app_env == "test" else PostgresNoteStore(settings)
+    )
+    app.state.draft_store = draft_store or (
+        InMemoryDraftStore() if settings.app_env == "test" else PostgresDraftStore(settings)
+    )
+    app.state.image_storage = image_storage or (
+        InMemoryImageStorage() if settings.app_env == "test" else FileImageStorage(settings)
     )
     app.state.owned_resource_store = owned_resource_store or OwnedResourceStore()
     app.state.ai_config_store = ai_config_store or (
@@ -253,14 +277,228 @@ def create_app(
     async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
         return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
 
-    def serialize_note(note: FormalNote) -> dict[str, str]:
-        return {
+    def serialize_note(note: FormalNote) -> dict[str, object]:
+        payload: dict[str, object] = {
             "id": str(note.id),
             "title": note.title,
             "body": note.body,
             "created_at": note.created_at.isoformat(),
             "updated_at": note.updated_at.isoformat(),
         }
+        if note.source_image_id is not None:
+            payload["image"] = {
+                "id": str(note.source_image_id),
+                "storage_key": note.source_image_storage_key,
+                "filename": note.source_image_filename,
+                "content_type": note.source_image_content_type,
+                "size": note.source_image_size,
+                "sha256": note.source_image_sha256,
+            }
+            payload["latest_ocr_text"] = note.latest_ocr_text
+            payload["latest_ocr_blocks"] = note.latest_ocr_blocks
+        return payload
+
+    def serialize_ocr(attempt) -> dict[str, object] | None:
+        if attempt is None:
+            return None
+        result: dict[str, object] = {
+            "status": attempt.status,
+            "text": attempt.raw_text,
+            "blocks": attempt.blocks,
+        }
+        if attempt.status == "failed":
+            result["failure"] = {
+                "category": attempt.failure_category,
+                "recovery_direction": attempt.recovery_direction,
+            }
+        return result
+
+    def serialize_draft(draft: NoteDraft) -> dict[str, object]:
+        return {
+            "id": str(draft.id),
+            "title": draft.title,
+            "review_body": draft.review_body,
+            "status": draft.status,
+            "image": {
+                "id": str(draft.image.id),
+                "filename": draft.image.original_filename,
+                "content_type": draft.image.content_type,
+                "size": draft.image.size,
+                "sha256": draft.image.sha256,
+                "storage_key": draft.image.storage_key,
+            },
+            "ocr": serialize_ocr(draft.latest_ocr),
+            "formal_note_id": str(draft.formal_note_id) if draft.formal_note_id else None,
+            "created_at": draft.created_at.isoformat(),
+            "updated_at": draft.updated_at.isoformat(),
+        }
+
+    def require_draft(draft_id: UUID, user: UserRecord) -> NoteDraft:
+        draft = app.state.draft_store.get_for_owner(draft_id, user.id)
+        if draft is None:
+            raise DraftNotFound()
+        return draft
+
+    def run_ocr(draft: NoteDraft, user: UserRecord) -> NoteDraft:
+        image = app.state.image_storage.read_for_owner(user.id, draft.image)
+        if image is None:
+            raise DraftNotFound()
+        request = {
+            "image": (
+                "data:"
+                + draft.image.content_type
+                + ";base64,"
+                + base64.b64encode(image).decode("ascii")
+            )
+        }
+        adapters = build_adapters_for_user(
+            settings,
+            user.id,
+            app.state.ai_config_store,
+            offline_responses=offline_responses,
+            real_adapters=real_adapters,
+        )
+        try:
+            result = adapters["ocr"].invoke(request)
+        except Exception:
+            result = safe_failure(
+                "ocr",
+                "unavailable",
+                deterministic=settings.ai_runtime_mode == "offline_test",
+            )
+        if result.succeeded:
+            payload = result.payload or {}
+            text = payload.get("text")
+            blocks = payload.get("blocks")
+            if not isinstance(text, str):
+                result = safe_failure(
+                    "ocr",
+                    "incompatible_response",
+                    deterministic=result.deterministic,
+                )
+            else:
+                recorded = app.state.draft_store.record_ocr(
+                    draft.id, user.id, status="success", raw_text=text,
+                    blocks=blocks if isinstance(blocks, list) else None,
+                    failure_category=None, recovery_direction=None,
+                )
+                if recorded is None:
+                    raise DraftNotFound()
+                if not recorded.review_body:
+                    recorded = app.state.draft_store.update_review(
+                        draft.id, user.id, body=text
+                    )
+                    if recorded is None:
+                        raise DraftNotFound()
+                return recorded
+        failure = result.failure
+        recorded = app.state.draft_store.record_ocr(
+            draft.id, user.id, status="failed", raw_text=None, blocks=None,
+            failure_category=failure.category if failure else "unavailable",
+            recovery_direction=failure.recovery_direction if failure else "稍后重试或手工录入正文",
+        )
+        if recorded is None:
+            raise DraftNotFound()
+        return recorded
+
+    @app.post("/api/v1/note-drafts", tags=["note-drafts"], status_code=status.HTTP_201_CREATED)
+    async def create_note_draft(
+        file: UploadFile = File(...),
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        content = await file.read(settings.max_image_bytes + 1)
+        content_type, filename = validate_uploaded_image(
+            content_type=file.content_type, filename=file.filename, content=content,
+            max_bytes=settings.max_image_bytes,
+        )
+        image = app.state.image_storage.save_for_owner(user.id, filename, content_type, content)
+        draft = app.state.draft_store.create_for_owner(user.id, image)
+        result = run_ocr(draft, user)
+        return serialize_draft(result)
+
+    @app.get("/api/v1/note-drafts", tags=["note-drafts"])
+    async def list_note_drafts(user: UserRecord = Depends(current_user)) -> dict[str, object]:
+        return {
+            "items": [
+                serialize_draft(draft)
+                for draft in app.state.draft_store.list_for_owner(user.id)
+            ]
+        }
+
+    @app.get("/api/v1/note-drafts/{draft_id}", tags=["note-drafts"])
+    async def get_note_draft(
+        draft_id: UUID, user: UserRecord = Depends(current_user)
+    ) -> dict[str, object]:
+        return serialize_draft(require_draft(draft_id, user))
+
+    @app.get("/api/v1/note-drafts/{draft_id}/image", tags=["note-drafts"])
+    async def get_note_draft_image(draft_id: UUID, user: UserRecord = Depends(current_user)):
+        from fastapi.responses import Response
+        draft = require_draft(draft_id, user)
+        content = app.state.image_storage.read_for_owner(user.id, draft.image)
+        if content is None:
+            raise DraftNotFound()
+        return Response(content=content, media_type=draft.image.content_type)
+
+    @app.put("/api/v1/note-drafts/{draft_id}", tags=["note-drafts"])
+    async def update_note_draft(
+        draft_id: UUID, payload: DraftEditInput, user: UserRecord = Depends(current_user)
+    ) -> dict[str, object]:
+        draft = require_draft(draft_id, user)
+        if draft.status == "formalized":
+            raise InvalidDraftTransition("a formalized draft cannot be edited")
+        updated = app.state.draft_store.update_review(
+            draft_id, user.id, title=payload.title, body=payload.body
+        )
+        if updated is None:
+            raise DraftNotFound()
+        return serialize_draft(updated)
+
+    @app.post("/api/v1/note-drafts/{draft_id}/ocr", tags=["note-drafts"])
+    async def reocr_note_draft(
+        draft_id: UUID, user: UserRecord = Depends(current_user)
+    ) -> dict[str, object]:
+        draft = require_draft(draft_id, user)
+        if draft.status == "formalized":
+            raise InvalidDraftTransition("a formalized draft cannot be OCR-processed")
+        return serialize_draft(run_ocr(draft, user))
+
+    @app.post(
+        "/api/v1/note-drafts/{draft_id}/formalize",
+        tags=["note-drafts"],
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def formalize_note_draft(
+        draft_id: UUID,
+        payload: FormalizeInput | None = None,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        draft = require_draft(draft_id, user)
+        if draft.status == "formalized":
+            raise InvalidDraftTransition("the draft has already been formalized")
+        title = payload.title if payload and payload.title is not None else draft.title
+        body = payload.body if payload and payload.body is not None else draft.review_body
+        latest_successful_ocr = app.state.draft_store.latest_successful_ocr(draft_id, user.id)
+        note = app.state.note_store.create_for_owner(
+            user.id,
+            StoredNoteInput(
+                title=title, body=body, source_image_id=draft.image.id,
+                source_image_storage_key=draft.image.storage_key,
+                source_image_filename=draft.image.original_filename,
+                source_image_content_type=draft.image.content_type,
+                source_image_size=draft.image.size, source_image_sha256=draft.image.sha256,
+                latest_ocr_text=(
+                    latest_successful_ocr.raw_text if latest_successful_ocr else None
+                ),
+                latest_ocr_blocks=(
+                    latest_successful_ocr.blocks if latest_successful_ocr else None
+                ),
+            ),
+        )
+        marked = app.state.draft_store.mark_formalized(draft_id, user.id, note.id)
+        if marked is None:
+            raise DraftNotFound()
+        return serialize_note(note)
 
     def require_note(note_id: UUID, user: UserRecord) -> FormalNote:
         note = app.state.note_store.get_for_owner(note_id, user.id)
@@ -272,14 +510,14 @@ def create_app(
     async def create_note(
         payload: NoteInput,
         user: UserRecord = Depends(current_user),
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         note = app.state.note_store.create_for_owner(user.id, payload)
         return serialize_note(note)
 
     @app.get("/api/v1/notes", tags=["notes"])
     async def list_notes(
         user: UserRecord = Depends(current_user),
-    ) -> dict[str, list[dict[str, str]]]:
+    ) -> dict[str, list[dict[str, object]]]:
         notes = app.state.note_store.list_for_owner(user.id)
         return {"items": [serialize_note(note) for note in notes]}
 
@@ -311,8 +549,13 @@ def create_app(
         note_id: UUID,
         user: UserRecord = Depends(current_user),
     ) -> None:
+        require_note(note_id, user)
+        draft = app.state.draft_store.get_formalized_for_note(note_id, user.id)
         if not app.state.note_store.delete_for_owner(note_id, user.id):
             raise NoteNotFound()
+        if draft is not None:
+            app.state.draft_store.delete_for_owner(draft.id, user.id)
+            app.state.image_storage.delete_for_owner(user.id, draft.image)
 
     @app.get("/api/v1/ai-configurations", tags=["ai-configurations"])
     async def list_ai_configurations(user: UserRecord = Depends(current_user)) -> JSONResponse:
@@ -465,7 +708,7 @@ def create_app(
         @app.get("/api/v1/test/owned-resources", tags=["test"])
         async def list_test_owned_resources(
             user: UserRecord = Depends(current_user),
-        ) -> dict[str, list[dict[str, str]]]:
+    ) -> dict[str, list[dict[str, object]]]:
             resources = app.state.owned_resource_store.list_for_owner(user.id)
             return {"items": [serialize_owned_resource(resource) for resource in resources]}
 
@@ -474,7 +717,7 @@ def create_app(
             request: Request,
             resource_id: UUID,
             user: UserRecord = Depends(current_user),
-        ) -> dict[str, str]:
+    ) -> dict[str, object]:
             resource = require_owned_resource(request, resource_id, user)
             return serialize_owned_resource(resource)
 
@@ -484,7 +727,7 @@ def create_app(
             resource_id: UUID,
             payload: OwnedResourceInput,
             user: UserRecord = Depends(current_user),
-        ) -> dict[str, str]:
+    ) -> dict[str, object]:
             resource = require_owned_resource(request, resource_id, user)
             updated = app.state.owned_resource_store.update_for_owner(
                 resource.id,

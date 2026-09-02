@@ -6,15 +6,21 @@ import {
   deleteNote,
   deleteAIConfiguration,
   getNotes,
+  getNoteDrafts,
   getAICapabilities,
   getAIServiceAdapters,
   getAIConfigurations,
   getReady,
   getRuntime,
   login,
+  getNoteDraftImage,
   register,
+  formalizeNoteDraft,
+  retryNoteDraftOCR,
   saveAIConfiguration,
   testAIConfiguration,
+  updateNoteDraft,
+  uploadNoteDraft,
   updateNote,
   type AIConnectionTestResult,
   type AIConfiguration,
@@ -24,6 +30,7 @@ import {
   type AuthResponse,
   type FormalNote,
   type NoteInput,
+  type NoteDraft,
   type ReadyResponse,
   type RuntimeResponse,
   type User,
@@ -258,7 +265,222 @@ function ConfigCard({
   );
 }
 
-function NotesPanel({ token }: { token: string }) {
+function ImageDraftPanel({ token, onFormalized }: { token: string; onFormalized: () => void }) {
+  const [drafts, setDrafts] = useState<NoteDraft[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+
+  const selected = drafts.find((draft) => draft.id === selectedId) ?? null;
+
+  useEffect(() => {
+    let active = true;
+    getNoteDrafts(token)
+      .then((response) => {
+        if (!active) return;
+        setDrafts(response.items);
+        if (response.items.length > 0) setSelectedId(response.items[0].id);
+      })
+      .catch((loadError) => {
+        if (active) setError(errorMessage(loadError));
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!selected) return;
+    setTitle(selected.title);
+    setBody(selected.review_body);
+    setMessage(null);
+    setError(null);
+  }, [selected]);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    if (!selected) {
+      setImageUrl(null);
+      return;
+    }
+    getNoteDraftImage(token, selected.id)
+      .then((url) => {
+        createdUrl = url;
+        if (active) setImageUrl(url);
+        else URL.revokeObjectURL(url);
+      })
+      .catch(() => {
+        if (active) setImageUrl(null);
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [token, selected]);
+
+  const replaceDraft = (draft: NoteDraft) => {
+    setDrafts((current) => [draft, ...current.filter((item) => item.id !== draft.id)]);
+    setSelectedId(draft.id);
+  };
+
+  const upload = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!file) {
+      setError("请选择一张 PNG、JPEG、WebP 或 GIF 图片");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      replaceDraft(await uploadNoteDraft(token, file));
+      setFile(null);
+      setFileInputKey((key) => key + 1);
+      setMessage("图片已保存为私有草稿，请检查 OCR 结果");
+    } catch (uploadError) {
+      setError(errorMessage(uploadError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      replaceDraft(await updateNoteDraft(token, selected.id, { title, body }));
+      setMessage("草稿校对内容已保存");
+    } catch (saveError) {
+      setError(errorMessage(saveError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryOCR = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      replaceDraft(await retryNoteDraftOCR(token, selected.id));
+      setMessage("已取得新的临时 OCR 结果；已保存的校对正文不会被覆盖");
+    } catch (retryError) {
+      setError(errorMessage(retryError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const formalize = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const note = await formalizeNoteDraft(token, selected.id, { title, body });
+      replaceDraft({ ...selected, title, review_body: body, status: "formalized", formal_note_id: note.id });
+      setMessage("已正式化为正式笔记");
+      onFormalized();
+    } catch (formalizeError) {
+      setError(errorMessage(formalizeError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="panel notes-panel" aria-label="图片笔记草稿">
+      <div className="notes-heading">
+        <div>
+          <span className="label">图片笔记草稿</span>
+          <h2>先 OCR，再由你确认</h2>
+          <p>图片和待校对文字只属于当前账户；显式正式化后才会进入正式笔记。</p>
+        </div>
+        <form className="draft-upload" onSubmit={upload}>
+          <input
+            key={fileInputKey}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+          />
+          <button type="submit" disabled={busy}>{busy ? "处理中…" : "上传图片"}</button>
+        </form>
+      </div>
+      <div className="notes-layout">
+        <aside className="note-list" aria-label="图片笔记草稿列表">
+          <span className="label">我的草稿（{drafts.filter((draft) => draft.status === "draft").length}）</span>
+          {drafts.length === 0 ? (
+            <p className="muted empty-note-list">还没有图片草稿。</p>
+          ) : drafts.map((draft) => (
+            <button
+              type="button"
+              className={`note-list-item${selectedId === draft.id ? " selected" : ""}`}
+              key={draft.id}
+              onClick={() => setSelectedId(draft.id)}
+            >
+              <strong>{draft.title}</strong>
+              <span>{draft.status === "draft" ? "待校对" : "已正式化"}</span>
+            </button>
+          ))}
+        </aside>
+        <div className="note-editor">
+          {selected ? (
+            <>
+              <div className="note-editor-heading">
+                <div>
+                  <span className="label">{selected.status === "draft" ? "校对草稿" : "已正式化"}</span>
+                  <h3>{selected.image.filename}</h3>
+                </div>
+                <span className="muted">{selected.image.content_type} · {selected.image.size} bytes</span>
+              </div>
+              {imageUrl && <img className="draft-image" src={imageUrl} alt={`原图：${selected.image.filename}`} />}
+              {selected.ocr?.status === "success" ? (
+                <p className="draft-ocr-status">OCR 已完成{selected.ocr.blocks ? "，包含文字块位置" : "，未提供文字块位置"}</p>
+              ) : selected.ocr?.status === "failed" ? (
+                <div className="test-result failure">
+                  <strong>OCR 暂时失败</strong>
+                  <p>{selected.ocr.failure?.category}：{selected.ocr.failure?.recovery_direction}</p>
+                  <p>可以手工录入正文，原图和草稿仍会保留。</p>
+                </div>
+              ) : null}
+              <label>
+                标题
+                <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={selected.status === "formalized"} />
+              </label>
+              <label>
+                待校对正文
+                <textarea value={body} onChange={(event) => setBody(event.target.value)} maxLength={100000} rows={10} disabled={selected.status === "formalized"} />
+              </label>
+              {message && <p className="form-success">{message}</p>}
+              {error && <p className="form-error">{error}</p>}
+              {selected.status === "draft" && (
+                <div className="actions">
+                  <button type="button" onClick={saveDraft} disabled={busy}>保存校对</button>
+                  <button type="button" className="secondary" onClick={retryOCR} disabled={busy}>重新 OCR</button>
+                  <button type="button" className="secondary" onClick={formalize} disabled={busy || !title.trim() || !body.trim()}>正式化</button>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="muted">上传图片后，在这里检查 OCR 或手工录入正文。</p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }) {
   const [notes, setNotes] = useState<FormalNote[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
@@ -280,7 +502,7 @@ function NotesPanel({ token }: { token: string }) {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, refreshKey]);
 
   const clearEditor = () => {
     setEditingId(null);
@@ -427,6 +649,7 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0);
 
   useEffect(() => {
     Promise.allSettled([getRuntime(), getReady()]).then(([runtimeResult, readyResult]) => {
@@ -580,7 +803,8 @@ function App() {
               <button className="secondary" onClick={logout}>退出登录</button>
             </div>
           </section>
-          <NotesPanel token={token} />
+          <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />
+          <NotesPanel token={token} refreshKey={notesRefreshKey} />
           {wizardOpen ? (
             <section className="panel wizard" aria-label="AI 服务配置向导">
               <div className="wizard-heading">
