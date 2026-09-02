@@ -18,11 +18,13 @@ import {
   getAIConfigurations,
   getReady,
   getRuntime,
+  getSemanticIndex,
   login,
   getNoteDraftImage,
   register,
   formalizeNoteDraft,
   retryNoteDraftOCR,
+  retrySemanticIndex,
   saveAIConfiguration,
   testAIConfiguration,
   updateNoteDraft,
@@ -42,6 +44,7 @@ import {
   type OrganizationItem,
   type ReadyResponse,
   type RuntimeResponse,
+  type SemanticIndex,
   type User,
 } from "./api";
 
@@ -512,6 +515,25 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [semanticIndex, setSemanticIndex] = useState<SemanticIndex | null>(null);
+
+  useEffect(() => {
+    if (!editingId) {
+      setSemanticIndex(null);
+      return;
+    }
+    let active = true;
+    getSemanticIndex(token, editingId)
+      .then((index) => {
+        if (active) setSemanticIndex(index);
+      })
+      .catch((loadError) => {
+        if (active) setError(errorMessage(loadError));
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, editingId]);
 
   useEffect(() => {
     let active = true;
@@ -554,6 +576,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setBody("");
     setCategoryId("");
     setTagIds([]);
+    setSemanticIndex(null);
     setMessage(null);
     setError(null);
   };
@@ -606,6 +629,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       setBody(saved.body);
       setCategoryId(saved.category?.id ?? "");
       setTagIds(saved.tags.map((tag) => tag.id));
+      setSemanticIndex(await getSemanticIndex(token, saved.id));
       setMessage(editingId ? "正式笔记已更新" : "正式笔记已保存");
     } catch (saveError) {
       setError(errorMessage(saveError));
@@ -736,6 +760,22 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
       setMessage("正式笔记已删除");
     } catch (deleteError) {
       setError(errorMessage(deleteError));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const retryIndex = async () => {
+    if (!editingId || busy) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await retrySemanticIndex(token, editingId);
+      setSemanticIndex(await getSemanticIndex(token, editingId));
+      setMessage("语义索引已加入重试队列");
+    } catch (retryError) {
+      setError(errorMessage(retryError));
     } finally {
       setBusy(false);
     }
@@ -888,6 +928,15 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
             </div>
             {editingId && <button type="button" className="secondary danger" onClick={remove} disabled={busy}>删除</button>}
           </div>
+          {editingId && semanticIndex && (
+            <div className={semanticIndex.status === "ready" ? "test-result success" : "test-result failure"}>
+              <strong>语义索引：{semanticIndex.status === "ready" ? "已就绪" : semanticIndex.status === "pending" ? "生成中" : semanticIndex.status === "invalid" ? "需要重建" : semanticIndex.status === "unavailable" ? "不可用" : "生成失败"}</strong>
+              {semanticIndex.failure && <p>{semanticIndex.failure.category}：{semanticIndex.failure.recovery_direction}</p>}
+              {semanticIndex.status !== "ready" && semanticIndex.status !== "pending" && (
+                <button type="button" className="secondary" onClick={retryIndex} disabled={busy}>重试语义索引</button>
+              )}
+            </div>
+          )}
           <label>
             标题
             <input

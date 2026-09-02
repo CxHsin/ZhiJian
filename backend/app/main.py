@@ -55,6 +55,14 @@ from .drafts import (
     validate_uploaded_image,
 )
 from .errors import PublicApiError, StartupDependencyError
+from .indexing import (
+    InMemorySemanticIndexStore,
+    PostgresSemanticIndexStore,
+    SemanticIndex,
+    SemanticIndexRetryNotAllowed,
+    SemanticIndexStore,
+    SemanticIndexWorker,
+)
 from .migrations import check_database
 from .notes import (
     FormalNote,
@@ -147,6 +155,7 @@ def create_app(
     owned_resource_store: OwnedResourceStore | None = None,
     ai_config_store: AIConfigStore | None = None,
     protection_key_provider: ProtectionKeyProvider | None = None,
+    semantic_index_store: SemanticIndexStore | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -203,6 +212,31 @@ def create_app(
         real_adapters=real_adapters,
     )
     app.state.real_adapters = real_adapters or {}
+    app.state.semantic_index_store = semantic_index_store or (
+        InMemorySemanticIndexStore()
+        if settings.app_env == "test"
+        else PostgresSemanticIndexStore(settings)
+    )
+
+    def embedding_adapter_for_user(user_id: UUID):
+        return build_adapters_for_user(
+            settings,
+            user_id,
+            app.state.ai_config_store,
+            offline_responses=offline_responses,
+            real_adapters=real_adapters,
+        )["embedding"]
+
+    def embedding_config_for_user(user_id: UUID):
+        return app.state.ai_config_store.get_service_config(user_id, "embedding")
+
+    app.state.semantic_index_worker = SemanticIndexWorker(
+        app.state.note_store,
+        app.state.semantic_index_store,
+        adapter_for_user=embedding_adapter_for_user,
+        config_for_user=embedding_config_for_user,
+        offline=settings.ai_runtime_mode == "offline_test",
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -315,7 +349,10 @@ def create_app(
         }
 
     def serialize_note(
-        note: FormalNote, *, search_result: KeywordSearchResult | None = None
+        note: FormalNote,
+        *,
+        search_result: KeywordSearchResult | None = None,
+        include_semantic_index: bool = False,
     ) -> dict[str, object]:
         category = (
             app.state.category_store.get_for_owner(note.category_id, note.owner_id)
@@ -340,6 +377,9 @@ def create_app(
             ),
             "tags": [{"id": str(tag.id), "name": tag.name} for tag in tags],
         }
+        if include_semantic_index:
+            index = app.state.semantic_index_store.get_for_owner(note.id, note.owner_id)
+            payload["semantic_index"] = serialize_semantic_index(note, index)
         if note.source_image_id is not None:
             payload["image"] = {
                 "id": str(note.source_image_id),
@@ -366,6 +406,67 @@ def create_app(
                 ),
             }
         return payload
+
+    def serialize_semantic_index(
+        note: FormalNote, index: SemanticIndex | None
+    ) -> dict[str, object]:
+        if index is None:
+            return {
+                "status": "unavailable",
+                "content_version": note.content_version,
+                "indexed_content_version": None,
+                "model": None,
+                "dimension": None,
+                "chunk_count": 0,
+                "failure": {
+                    "category": "not_configured",
+                    "recovery_direction": "配置 Embedding 服务后重试",
+                },
+                "updated_at": None,
+            }
+        if index.status == "ready" and settings.ai_runtime_mode != "offline_test":
+            config = embedding_config_for_user(note.owner_id)
+            if config is None:
+                index = SemanticIndex(
+                    **{
+                        **index.__dict__,
+                        "status": "unavailable",
+                        "failure_category": "not_configured",
+                        "recovery_direction": "配置 Embedding 服务后重试",
+                    }
+                )
+            elif (
+                index.embedding_model != config.model
+                or index.embedding_dimension != config.dimension
+            ):
+                index = SemanticIndex(
+                    **{
+                        **index.__dict__,
+                        "status": "invalid",
+                        "indexed_content_version": None,
+                        "chunk_count": 0,
+                        "failure_category": None,
+                        "recovery_direction": None,
+                    }
+                )
+        failure = (
+            {
+                "category": index.failure_category,
+                "recovery_direction": index.recovery_direction,
+            }
+            if index.failure_category is not None
+            else None
+        )
+        return {
+            "status": index.status,
+            "content_version": index.content_version,
+            "indexed_content_version": index.indexed_content_version,
+            "model": index.embedding_model,
+            "dimension": index.embedding_dimension,
+            "chunk_count": index.chunk_count,
+            "failure": failure,
+            "updated_at": index.updated_at.isoformat() if index.updated_at else None,
+        }
 
     def resolve_organization(
         user: UserRecord, category_id: UUID | None, tag_ids: list[UUID]
@@ -590,6 +691,7 @@ def create_app(
         marked = app.state.draft_store.mark_formalized(draft_id, user.id, note.id)
         if marked is None:
             raise DraftNotFound()
+        app.state.semantic_index_store.enqueue(note)
         return serialize_note(note)
 
     def require_note(note_id: UUID, user: UserRecord) -> FormalNote:
@@ -607,6 +709,7 @@ def create_app(
         note = app.state.note_store.create_for_owner(
             user.id, payload, category=category, tags=tags
         )
+        app.state.semantic_index_store.enqueue(note)
         return serialize_note(note)
 
     @app.get("/api/v1/notes", tags=["notes"])
@@ -640,6 +743,15 @@ def create_app(
     ) -> dict[str, object]:
         return serialize_note(require_note(note_id, user))
 
+    @app.get("/api/v1/notes/{note_id}/semantic-index", tags=["notes"])
+    async def get_semantic_index(
+        note_id: UUID,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        note = require_note(note_id, user)
+        index = app.state.semantic_index_store.get_for_owner(note.id, note.owner_id)
+        return serialize_semantic_index(note, index)
+
     @app.put("/api/v1/notes/{note_id}", tags=["notes"])
     async def update_note(
         note_id: UUID,
@@ -664,7 +776,28 @@ def create_app(
         )
         if updated is None:
             raise NoteNotFound()
+        app.state.semantic_index_store.enqueue(updated)
         return serialize_note(updated)
+
+    @app.post(
+        "/api/v1/notes/{note_id}/semantic-index/retry",
+        tags=["notes"],
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    async def retry_semantic_index(
+        note_id: UUID,
+        user: UserRecord = Depends(current_user),
+    ) -> dict[str, object]:
+        note = require_note(note_id, user)
+        current_index = app.state.semantic_index_store.get_for_owner(note_id, user.id)
+        if current_index is None or current_index.status not in {
+            "failed",
+            "invalid",
+            "unavailable",
+        }:
+            raise SemanticIndexRetryNotAllowed()
+        app.state.semantic_index_store.enqueue(note)
+        return serialize_note(note)
 
     @app.delete(
         "/api/v1/notes/{note_id}",
@@ -679,6 +812,7 @@ def create_app(
         draft = app.state.draft_store.get_formalized_for_note(note_id, user.id)
         if not app.state.note_store.delete_for_owner(note_id, user.id):
             raise NoteNotFound()
+        app.state.semantic_index_store.delete_for_owner(note_id, user.id)
         if draft is not None:
             app.state.draft_store.delete_for_owner(draft.id, user.id)
             app.state.image_storage.delete_for_owner(user.id, draft.image)
@@ -893,8 +1027,27 @@ def create_app(
         payload: AIServiceConfigInput,
         user: UserRecord = Depends(current_user),
     ) -> JSONResponse:
+        previous = (
+            app.state.ai_config_store.get_service_config_for_connection_test(
+                user.id, "embedding"
+            )
+            if capability == "embedding"
+            else None
+        )
+        public = app.state.ai_config_store.upsert(user.id, capability, payload)
+        if capability == "embedding":
+            current = app.state.ai_config_store.get_service_config_for_connection_test(
+                user.id, "embedding"
+            )
+            if (
+                previous is None
+                or current is None
+                or previous.model != current.model
+                or previous.dimension != current.dimension
+            ):
+                app.state.semantic_index_store.invalidate_for_owner(user.id)
         return JSONResponse(
-            content=app.state.ai_config_store.upsert(user.id, capability, payload),
+            content=public,
             headers={"Cache-Control": "no-store"},
         )
 
@@ -910,6 +1063,13 @@ def create_app(
         app.state.ai_config_store.delete(user.id, capability)
 
     if settings.app_env == "test":
+
+        @app.post("/api/v1/test/semantic-index/drain", tags=["test"])
+        @app.post("/api/v1/test/worker/drain", tags=["test"])
+        async def drain_test_semantic_index(
+            user: UserRecord = Depends(current_user),
+        ) -> dict[str, int]:
+            return {"processed": app.state.semantic_index_worker.drain(user.id)}
 
         @app.post("/api/v1/test/auth/users/{user_id}/disable", tags=["test"], status_code=204)
         async def disable_test_account(user_id: UUID) -> None:

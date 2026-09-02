@@ -63,6 +63,20 @@ export type FormalNote = {
   latest_ocr_blocks?: Array<Record<string, unknown>> | null;
 };
 
+export type SemanticIndex = {
+  status: "pending" | "ready" | "failed" | "invalid" | "unavailable";
+  content_version: number;
+  indexed_content_version: number | null;
+  model: string | null;
+  dimension: number | null;
+  chunk_count: number;
+  failure: {
+    category: string;
+    recovery_direction: string;
+  } | null;
+  updated_at: string | null;
+};
+
 export type KeywordEvidence = {
   title: string;
   snippet: string;
@@ -288,6 +302,17 @@ export const updateNote = (
 export const deleteNote = (token: string, noteId: string): Promise<void> =>
   requestJson<void>(`/notes/${noteId}`, {
     method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const getSemanticIndex = (token: string, noteId: string): Promise<SemanticIndex> =>
+  requestJson<SemanticIndex>(`/notes/${noteId}/semantic-index`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const retrySemanticIndex = (token: string, noteId: string): Promise<FormalNote> =>
+  requestJson<FormalNote>(`/notes/${noteId}/semantic-index/retry`, {
+    method: "POST",
     headers: { Authorization: `Bearer ${token}` },
   });
 

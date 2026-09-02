@@ -83,6 +83,7 @@ class FormalNote:
     latest_ocr_blocks: list[dict[str, object]] | None = None
     category_id: UUID | None = None
     tag_ids: list[UUID] = field(default_factory=list)
+    content_version: int = 1
 
 
 class NoteStore(Protocol):
@@ -253,6 +254,7 @@ class InMemoryNoteStore:
                     if organization_provided
                     else current.tag_ids
                 ),
+                content_version=current.content_version + 1,
             )
             self._notes[note_id] = updated
             return updated
@@ -309,22 +311,23 @@ class PostgresNoteStore:
             body=str(row[3]),
             created_at=row[4],
             updated_at=row[5],
-            source_image_id=UUID(str(row[6])) if row[6] is not None else None,
-            source_image_storage_key=str(row[7]) if row[7] is not None else None,
-            source_image_filename=str(row[8]) if row[8] is not None else None,
-            source_image_content_type=str(row[9]) if row[9] is not None else None,
-            source_image_size=int(row[10]) if row[10] is not None else None,
-            source_image_sha256=str(row[11]) if row[11] is not None else None,
-            latest_ocr_text=str(row[12]) if row[12] is not None else None,
-            latest_ocr_blocks=row[13],
-            category_id=UUID(str(row[14])) if row[14] is not None else None,
-            tag_ids=[UUID(str(value)) for value in (row[15] or [])],
+            source_image_id=UUID(str(row[7])) if row[7] is not None else None,
+            source_image_storage_key=str(row[8]) if row[8] is not None else None,
+            source_image_filename=str(row[9]) if row[9] is not None else None,
+            source_image_content_type=str(row[10]) if row[10] is not None else None,
+            source_image_size=int(row[11]) if row[11] is not None else None,
+            source_image_sha256=str(row[12]) if row[12] is not None else None,
+            latest_ocr_text=str(row[13]) if row[13] is not None else None,
+            latest_ocr_blocks=row[14],
+            category_id=UUID(str(row[15])) if row[15] is not None else None,
+            tag_ids=[UUID(str(value)) for value in (row[16] or [])],
+            content_version=int(row[6]),
         )
 
     @staticmethod
     def _select() -> str:
         return """
-            SELECT id, user_id, title, body, created_at, updated_at,
+            SELECT id, user_id, title, body, created_at, updated_at, content_version,
                    source_image_id, source_image_storage_key, source_image_filename,
                    source_image_content_type, source_image_size, source_image_sha256,
                    latest_ocr_text, latest_ocr_blocks, category_id,
@@ -352,7 +355,7 @@ class PostgresNoteStore:
                          source_image_filename, source_image_content_type, source_image_size,
                          source_image_sha256, latest_ocr_text, latest_ocr_blocks, category_id)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    RETURNING id, user_id, title, body, created_at, updated_at,
+                    RETURNING id, user_id, title, body, created_at, updated_at, content_version,
                               source_image_id, source_image_storage_key, source_image_filename,
                               source_image_content_type, source_image_size, source_image_sha256,
                               latest_ocr_text, latest_ocr_blocks, category_id,
@@ -425,6 +428,7 @@ class PostgresNoteStore:
                     """
                     UPDATE app_formal_notes
                     SET title = %s, body = %s,
+                        content_version = content_version + 1,
                         source_image_id = COALESCE(%s, source_image_id),
                         source_image_storage_key = COALESCE(%s, source_image_storage_key),
                         source_image_filename = COALESCE(%s, source_image_filename),
@@ -436,7 +440,7 @@ class PostgresNoteStore:
                         category_id = CASE WHEN %s THEN %s ELSE category_id END,
                         updated_at = now()
                     WHERE id = %s AND user_id = %s
-                    RETURNING id, user_id, title, body, created_at, updated_at,
+                    RETURNING id, user_id, title, body, created_at, updated_at, content_version,
                               source_image_id, source_image_storage_key, source_image_filename,
                               source_image_content_type, source_image_size, source_image_sha256,
                               latest_ocr_text, latest_ocr_blocks, category_id,
