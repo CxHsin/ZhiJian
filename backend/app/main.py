@@ -19,6 +19,7 @@ from .ai import (
     OfflineResponses,
     RealServiceConfigs,
     build_adapters,
+    build_adapters_for_user,
     describe_ai_runtime,
     public_ai_result,
     safe_failure,
@@ -39,6 +40,13 @@ from .errors import PublicApiError, StartupDependencyError
 from .migrations import check_database
 from .ownership import OwnedResourceInput, OwnedResourceStore, require_owned_resource
 from .runtime import initialize_runtime_dependencies
+from .service_config import (
+    AIConfigStore,
+    AIServiceConfigInput,
+    InMemoryAIConfigStore,
+    PostgresAIConfigStore,
+    ProtectionKeyProvider,
+)
 from .storage import check_storage
 
 ReadinessProbe = Callable[[Settings], dict[str, object]]
@@ -75,6 +83,8 @@ def create_app(
     real_adapters: Mapping[Capability, AIAdapter] | None = None,
     auth_store: AuthStore | None = None,
     owned_resource_store: OwnedResourceStore | None = None,
+    ai_config_store: AIConfigStore | None = None,
+    protection_key_provider: ProtectionKeyProvider | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
 
@@ -103,6 +113,11 @@ def create_app(
         InMemoryAuthStore() if settings.app_env == "test" else PostgresAuthStore(settings)
     )
     app.state.owned_resource_store = owned_resource_store or OwnedResourceStore()
+    app.state.ai_config_store = ai_config_store or (
+        InMemoryAIConfigStore(settings, key_provider=protection_key_provider)
+        if settings.app_env == "test"
+        else PostgresAIConfigStore(settings, key_provider=protection_key_provider)
+    )
     app.state.ai_adapters = build_adapters(
         settings,
         offline_responses=offline_responses,
@@ -204,6 +219,45 @@ def create_app(
     async def me(user: UserRecord = Depends(current_user)) -> JSONResponse:
         return JSONResponse(content=public_user(user), headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/v1/ai-configurations", tags=["ai-configurations"])
+    async def list_ai_configurations(user: UserRecord = Depends(current_user)) -> JSONResponse:
+        return JSONResponse(
+            content={"items": app.state.ai_config_store.list_for_user(user.id)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/ai-configurations/{capability}", tags=["ai-configurations"])
+    async def get_ai_configuration(
+        capability: Capability,
+        user: UserRecord = Depends(current_user),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content=app.state.ai_config_store.get_public(user.id, capability),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.put("/api/v1/ai-configurations/{capability}", tags=["ai-configurations"])
+    async def put_ai_configuration(
+        capability: Capability,
+        payload: AIServiceConfigInput,
+        user: UserRecord = Depends(current_user),
+    ) -> JSONResponse:
+        return JSONResponse(
+            content=app.state.ai_config_store.upsert(user.id, capability, payload),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.delete(
+        "/api/v1/ai-configurations/{capability}",
+        tags=["ai-configurations"],
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    async def delete_ai_configuration(
+        capability: Capability,
+        user: UserRecord = Depends(current_user),
+    ) -> None:
+        app.state.ai_config_store.delete(user.id, capability)
+
     if settings.app_env == "test":
 
         @app.post("/api/v1/test/auth/users/{user_id}/disable", tags=["test"], status_code=204)
@@ -280,10 +334,23 @@ def create_app(
         @app.post("/api/v1/test/ai/{capability}", tags=["test"])
         async def invoke_ai_contract(
             capability: Capability,
-            request: dict[str, object],
+            payload: dict[str, object],
+            request: Request,
+            authorization: str | None = Header(default=None),
         ) -> dict[str, object]:
+            if authorization:
+                user = current_user(request, authorization)
+                adapters = build_adapters_for_user(
+                    settings,
+                    user.id,
+                    app.state.ai_config_store,
+                    offline_responses=offline_responses,
+                    real_adapters=real_adapters,
+                )
+            else:
+                adapters = app.state.ai_adapters
             try:
-                result = app.state.ai_adapters[capability].invoke(request)
+                result = adapters[capability].invoke(payload)
             except Exception:
                 result = safe_failure(
                     capability,

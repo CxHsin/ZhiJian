@@ -12,6 +12,8 @@ dependencies = [
   "pydantic-settings>=2.7,<3",
   "psycopg[binary]>=3.2,<4",
   "uvicorn[standard]>=0.34,<1",
+  "cryptography>=44,<47",
+  "keyring>=25,<26",
 ]
 
 [project.optional-dependencies]

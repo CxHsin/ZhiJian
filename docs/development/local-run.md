@@ -32,13 +32,13 @@ npm install
 Set-Location ..
 ```
 
-编辑 `.env` 中的 `POSTGRES_PASSWORD` 和 `DATABASE_URL`。`DATABASE_URL` 应指向本机 PostgreSQL，例如：
+编辑 `.env` 中的 `POSTGRES_PASSWORD` 和 `DATABASE_URL`。桌面/本机运行的配置保护密钥从操作系统安全存储读取，不要写入 `.env`。`DATABASE_URL` 应指向本机 PostgreSQL，例如：
 
 ```text
 postgresql://wayfinder:<password>@127.0.0.1:5432/wayfinder
 ```
 
-不要把真实密码、API Key 或配置保护密钥写入仓库。配置保护密钥后续由服务配置票据接入；无界面部署应使用环境变量或外部 Secret，不以明文配置文件作为兜底。
+不要把真实密码、API Key 或配置保护密钥写入仓库。无界面部署应通过 `CONFIG_PROTECTION_KEY` 环境变量或外部 Secret 提供保护密钥，不以明文配置文件作为兜底。
 
 ## 启动三个进程
 

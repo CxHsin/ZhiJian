@@ -56,6 +56,7 @@ def main() -> None:
         "condition: service_healthy",
         "FORMAL_DEMO: \"true\"",
         "AI_RUNTIME_MODE: real",
+        "CONFIG_PROTECTION_KEY",
     )
     require_text(
         "backend/app/config.py",
@@ -77,6 +78,7 @@ def main() -> None:
         '"exec uvicorn app.main:app',
     )
     require_text(".env.example", "AI_RUNTIME_MODE=real")
+    require_text("backend/pyproject.toml", "cryptography", "keyring")
     if "CONFIG_PROTECTION_KEY_FILE" in (ROOT / ".env.example").read_text(encoding="utf-8"):
         raise AssertionError(".env.example must not expose a file-based protection-key fallback")
     require_text(

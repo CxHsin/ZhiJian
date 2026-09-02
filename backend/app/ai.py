@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse, urlunparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
 
 from .config import Settings
 
@@ -181,6 +182,22 @@ OfflineResponses = Mapping[Capability, OfflineResponse]
 RealServiceConfigs = Mapping[Capability, ServiceConfig | Mapping[str, object]]
 
 
+class UserServiceConfigSource(Protocol):
+    """User-scoped source for the decrypted runtime configuration seam."""
+
+    def has_service_config(
+        self,
+        user_id: UUID | str,
+        capability: Capability,
+    ) -> bool: ...
+
+    def get_service_config(
+        self,
+        user_id: UUID | str,
+        capability: Capability,
+    ) -> ServiceConfig | None: ...
+
+
 _RECOVERY_DIRECTIONS: dict[FailureCategory, str] = {
     "not_configured": "为此能力提供真实服务类型、地址和必要凭据后重试",
     "authentication": "检查 API Key 和服务权限后重试",
@@ -260,9 +277,7 @@ class DeterministicOfflineAdapter:
         if not _has_required_input(self.capability, request):
             return safe_failure(self.capability, "invalid_parameters", deterministic=True)
         injection: OfflineResponse = (
-            self.injected_response
-            if self.injected_response is not None
-            else self.response_payload
+            self.injected_response if self.injected_response is not None else self.response_payload
         )
         if injection is None:
             injection = _default_offline_payload(self.capability)
@@ -294,9 +309,7 @@ class RealServiceAdapter:
             return safe_failure(self.capability, "invalid_parameters", deterministic=False)
         try:
             endpoint, outbound = _build_outbound_request(self.capability, config, request)
-            body = json.dumps(outbound, ensure_ascii=False, separators=(",", ":")).encode(
-                "utf-8"
-            )
+            body = json.dumps(outbound, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (TypeError, ValueError):
             return safe_failure(self.capability, "invalid_parameters", deterministic=False)
 
@@ -520,6 +533,30 @@ def build_adapters(
     return adapters
 
 
+def build_adapters_for_user(
+    settings: Settings,
+    user_id: UUID | str,
+    config_source: UserServiceConfigSource,
+    *,
+    offline_responses: OfflineResponses | None = None,
+    real_adapters: Mapping[Capability, AIAdapter] | None = None,
+) -> dict[Capability, AIAdapter]:
+    """Build T03 adapters from one authenticated user's persisted configuration."""
+
+    real_services: dict[Capability, ServiceConfig | Mapping[str, object]] = {}
+    for capability in CAPABILITIES:
+        if config_source.has_service_config(user_id, capability):
+            config = config_source.get_service_config(user_id, capability)
+            if config is not None:
+                real_services[capability] = config
+    return build_adapters(
+        settings,
+        offline_responses=offline_responses,
+        real_services=real_services,
+        real_adapters=real_adapters,
+    )
+
+
 def _minimal_adapter_request(
     capability: Capability,
     request: Mapping[str, object],
@@ -531,9 +568,7 @@ def _minimal_adapter_request(
         text = request.get("text")
         return {"text": text} if isinstance(text, str) else {}
     minimized: dict[str, object] = {
-        "question": request.get("question")
-        if isinstance(request.get("question"), str)
-        else "",
+        "question": request.get("question") if isinstance(request.get("question"), str) else "",
         "evidence": _minimal_evidence(request.get("evidence", request.get("context", []))),
     }
     session_context = _minimal_session_context(request.get("session_context", []))
@@ -608,11 +643,9 @@ def _result_from_injection(
 
 def _typed_result_matches(capability: Capability, result: object) -> bool:
     return (
-        capability == "ocr" and isinstance(result, OCRSuccess)
-    ) or (
-        capability == "embedding" and isinstance(result, EmbeddingSuccess)
-    ) or (
-        capability == "llm" and isinstance(result, LLMSuccess)
+        (capability == "ocr" and isinstance(result, OCRSuccess))
+        or (capability == "embedding" and isinstance(result, EmbeddingSuccess))
+        or (capability == "llm" and isinstance(result, LLMSuccess))
     )
 
 
@@ -714,8 +747,7 @@ def _normalize_success(
         ):
             return safe_failure(capability, "incompatible_response", deterministic=deterministic)
         if any(
-            isinstance(item, bool) or not isinstance(item, (int, float))
-            for item in vector_value
+            isinstance(item, bool) or not isinstance(item, (int, float)) for item in vector_value
         ):
             return safe_failure(capability, "incompatible_response", deterministic=deterministic)
         try:
@@ -778,9 +810,11 @@ def _normalize_box(
         if not all(key in value for key in coordinate_keys):
             return False
         raw_box = [value[key] for key in coordinate_keys]
-    if not isinstance(raw_box, Sequence) or isinstance(
-        raw_box, (str, bytes, bytearray)
-    ) or len(raw_box) != 4:
+    if (
+        not isinstance(raw_box, Sequence)
+        or isinstance(raw_box, (str, bytes, bytearray))
+        or len(raw_box) != 4
+    ):
         return False
     try:
         box = tuple(float(item) for item in raw_box)
@@ -817,9 +851,7 @@ def _coerce_service_config(
                     else None
                 ),
                 model=(
-                    raw_config.get("model")
-                    if isinstance(raw_config.get("model"), str)
-                    else None
+                    raw_config.get("model") if isinstance(raw_config.get("model"), str) else None
                 ),
                 dimension=_strict_int(raw_config.get("dimension")),
                 timeout_seconds=float(raw_config.get("timeout_seconds", 10.0)),
@@ -1020,9 +1052,7 @@ def _post_json(
     except URLError as exc:
         reason = str(exc.reason).lower()
         category = (
-            "network_timeout"
-            if "timed out" in reason or "timeout" in reason
-            else "connection"
+            "network_timeout" if "timed out" in reason or "timeout" in reason else "connection"
         )
         raise _RetryableTransportError(category) from exc
     except IncompleteRead as exc:

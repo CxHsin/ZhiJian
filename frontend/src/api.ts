@@ -34,6 +34,48 @@ export type RuntimeResponse = {
   };
 };
 
+export type User = {
+  id: string;
+  email: string;
+  role: "user" | "admin";
+  status: "active" | "disabled";
+};
+
+export type AuthResponse = {
+  user: User;
+  access_token: string;
+  token_type: "bearer";
+  expires_in: number;
+};
+
+export type AIConfiguration = {
+  id: string;
+  capability: "ocr" | "embedding" | "llm";
+  service_type: string;
+  endpoint: string;
+  model: string | null;
+  dimension: number | null;
+  timeout_seconds: number;
+  max_retries: number;
+  status: "available" | "unavailable";
+  failure_category: string | null;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  requires_reentry: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AIConfigurationInput = {
+  service_type: string;
+  endpoint: string;
+  api_key: string | null;
+  model: string | null;
+  dimension: number | null;
+  timeout_seconds: number;
+  max_retries: number;
+};
+
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
 export class ApiError extends Error {
@@ -47,8 +89,14 @@ export class ApiError extends Error {
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`);
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${apiBase}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
   if (!response.ok) {
     let body: unknown = null;
     try {
@@ -58,8 +106,50 @@ async function getJson<T>(path: string): Promise<T> {
     }
     throw new ApiError(`请求失败（${response.status}）`, response.status, body);
   }
+  if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  return requestJson<T>(path);
 }
 
 export const getReady = (): Promise<ReadyResponse> => getJson<ReadyResponse>("/health/ready");
 export const getRuntime = (): Promise<RuntimeResponse> => getJson<RuntimeResponse>("/system/runtime");
+
+export const register = (email: string, password: string): Promise<AuthResponse> =>
+  requestJson<AuthResponse>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+
+export const login = (email: string, password: string): Promise<AuthResponse> =>
+  requestJson<AuthResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+
+export const getAIConfigurations = (token: string): Promise<{ items: AIConfiguration[] }> =>
+  requestJson<{ items: AIConfiguration[] }>("/ai-configurations", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+export const saveAIConfiguration = (
+  token: string,
+  capability: AIConfiguration["capability"],
+  input: AIConfigurationInput,
+): Promise<AIConfiguration> =>
+  requestJson<AIConfiguration>(`/ai-configurations/${capability}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(input),
+  });
+
+export const deleteAIConfiguration = (
+  token: string,
+  capability: AIConfiguration["capability"],
+): Promise<void> =>
+  requestJson<void>(`/ai-configurations/${capability}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });

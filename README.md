@@ -8,6 +8,7 @@
 
 ```powershell
 Copy-Item .env.example .env
+# Set CONFIG_PROTECTION_KEY in the shell or provide it through an external Secret.
 docker compose up --build
 ```
 

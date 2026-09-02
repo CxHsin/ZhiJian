@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ai_runtime_mode: AIRuntimeMode = "real"
     formal_demo: bool = False
     worker_poll_interval_seconds: float = Field(default=5.0, gt=0, le=3600)
+    config_protection_key_env_var: str = "CONFIG_PROTECTION_KEY"
+    config_protection_key_service: str = "zhijian"
+    config_protection_key_account: str = "configuration"
 
     @field_validator("database_url")
     @classmethod
