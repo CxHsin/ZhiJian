@@ -77,6 +77,34 @@ type ConfigForm = {
   max_retries: string;
 };
 
+type WorkspaceSection = "notes" | "drafts" | "sessions" | "settings" | "admin";
+
+const navigationItems: Array<{
+  id: WorkspaceSection;
+  label: string;
+  description: string;
+  icon: string;
+}> = [
+  { id: "notes", label: "正式笔记", description: "记录和整理确认过的知识", icon: "N" },
+  { id: "drafts", label: "图片草稿", description: "校对 OCR 后再正式化", icon: "D" },
+  { id: "sessions", label: "检索会话", description: "只根据正式笔记问答", icon: "Q" },
+  { id: "settings", label: "AI 配置", description: "管理服务与运行状态", icon: "S" },
+  { id: "admin", label: "运行观测", description: "管理员运行控制台", icon: "A" },
+];
+
+const sectionContent: Record<WorkspaceSection, { eyebrow: string; title: string; description: string }> = {
+  notes: { eyebrow: "知识库", title: "正式笔记", description: "把确认过的内容沉淀成随时可检索的知识。" },
+  drafts: { eyebrow: "输入整理", title: "图片草稿", description: "先保留原图，再校对 OCR 结果并正式化。" },
+  sessions: { eyebrow: "基于证据", title: "检索会话", description: "只根据你的正式笔记回答，依据不足时明确拒答。" },
+  settings: { eyebrow: "工作区设置", title: "AI 配置", description: "配置 OCR、语义检索和问答服务，查看当前运行状态。" },
+  admin: { eyebrow: "系统管理", title: "运行观测", description: "查看聚合运行指标和管理账户状态。" },
+};
+
+function sectionFromHash(): WorkspaceSection {
+  const section = window.location.hash.replace(/^#/, "") as WorkspaceSection;
+  return navigationItems.some((item) => item.id === section) ? section : "notes";
+}
+
 function emptyCapabilityStatus(capability: Capability): AICapabilityStatus {
   return {
     capability,
@@ -563,33 +591,40 @@ function ImageDraftPanel({ token, onFormalized }: { token: string; onFormalized:
                 </div>
                 <span className="muted">{selected.image.content_type} · {selected.image.size} bytes</span>
               </div>
-              {imageUrl && <img className="draft-image" src={imageUrl} alt={`原图：${selected.image.filename}`} />}
-              {selected.ocr?.status === "success" ? (
-                <p className="draft-ocr-status">OCR 已完成{selected.ocr.blocks ? "，包含文字块位置" : "，未提供文字块位置"}</p>
-              ) : selected.ocr?.status === "failed" ? (
-                <div className="test-result failure">
-                  <strong>OCR 暂时失败</strong>
-                  <p>{selected.ocr.failure?.category}：{selected.ocr.failure?.recovery_direction}</p>
-                  <p>可以手工录入正文，原图和草稿仍会保留。</p>
+              <div className="draft-workspace">
+                <div className="draft-preview">
+                  <span className="field-label">原始图片</span>
+                  {imageUrl ? <img className="draft-image" src={imageUrl} alt={`原图：${selected.image.filename}`} /> : <div className="draft-image-placeholder">正在加载原图…</div>}
+                  {selected.ocr?.status === "success" ? (
+                    <p className="draft-ocr-status">OCR 已完成{selected.ocr.blocks ? "，包含文字块位置" : "，未提供文字块位置"}</p>
+                  ) : selected.ocr?.status === "failed" ? (
+                    <div className="test-result failure">
+                      <strong>OCR 暂时失败</strong>
+                      <p>{selected.ocr.failure?.category}：{selected.ocr.failure?.recovery_direction}</p>
+                      <p>可以手工录入正文，原图和草稿仍会保留。</p>
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-              <label>
-                标题
-                <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={selected.status === "formalized"} />
-              </label>
-              <label>
-                待校对正文
-                <textarea value={body} onChange={(event) => setBody(event.target.value)} maxLength={100000} rows={10} disabled={selected.status === "formalized"} />
-              </label>
-              {message && <p className="form-success">{message}</p>}
-              {error && <p className="form-error">{error}</p>}
-              {selected.status === "draft" && (
-                <div className="actions">
-                  <button type="button" onClick={saveDraft} disabled={busy}>保存校对</button>
-                  <button type="button" className="secondary" onClick={retryOCR} disabled={busy}>重新 OCR</button>
-                  <button type="button" className="secondary" onClick={formalize} disabled={busy || !title.trim() || !body.trim()}>正式化</button>
+                <div className="draft-form">
+                  <label>
+                    标题
+                    <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={selected.status === "formalized"} />
+                  </label>
+                  <label>
+                    待校对正文
+                    <textarea value={body} onChange={(event) => setBody(event.target.value)} maxLength={100000} rows={10} disabled={selected.status === "formalized"} />
+                  </label>
+                  {message && <p className="form-success">{message}</p>}
+                  {error && <p className="form-error">{error}</p>}
+                  {selected.status === "draft" && (
+                    <div className="actions">
+                      <button type="button" onClick={saveDraft} disabled={busy}>保存校对</button>
+                      <button type="button" className="secondary" onClick={retryOCR} disabled={busy}>重新 OCR</button>
+                      <button type="button" className="secondary" onClick={formalize} disabled={busy || !title.trim() || !body.trim()}>正式化</button>
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
             </>
           ) : (
             <p className="muted">上传图片后，在这里检查 OCR 或手工录入正文。</p>
@@ -609,6 +644,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   const [filterCategoryId, setFilterCategoryId] = useState("");
   const [filterTagIds, setFilterTagIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [mobileEditorOpen, setMobileEditorOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [categoryId, setCategoryId] = useState<string>("");
@@ -625,6 +661,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   const [message, setMessage] = useState<string | null>(null);
   const [retrieval, setRetrieval] = useState<RetrievalMetadata | null>(null);
   const [semanticIndex, setSemanticIndex] = useState<SemanticIndex | null>(null);
+  const [organizationOpen, setOrganizationOpen] = useState(false);
 
   useEffect(() => {
     if (!editingId) {
@@ -684,6 +721,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
 
   const clearEditor = () => {
     setEditingId(null);
+    setMobileEditorOpen(true);
     setTitle("");
     setBody("");
     setCategoryId("");
@@ -707,6 +745,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
 
   const editNote = (note: FormalNote) => {
     setEditingId(note.id);
+    setMobileEditorOpen(true);
     setTitle(note.title);
     setBody(note.body);
     setCategoryId(note.category?.id ?? "");
@@ -910,8 +949,12 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
             <span className="label">分类与标签</span>
             <p>组织正式笔记；删除组织信息不会删除笔记或正文。</p>
           </div>
+          <button type="button" className="secondary manager-toggle" onClick={() => setOrganizationOpen((open) => !open)} aria-expanded={organizationOpen}>
+            {organizationOpen ? "收起管理" : "管理分类与标签"}
+          </button>
         </div>
-        <div className="organization-manager-grid">
+        {organizationOpen && <>
+          <div className="organization-manager-grid">
           <div className="organization-manager-column">
             <span className="field-label">分类</span>
             {categories.length === 0 ? <p className="muted">暂无分类</p> : categories.map((category) => (
@@ -970,15 +1013,16 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               </div>
             ))}
           </div>
-        </div>
-        <div className="organization-create">
-          <input aria-label="新建分类名称" value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} placeholder="新建分类" />
-          <button type="button" className="secondary" onClick={addCategory} disabled={busy}>添加分类</button>
-          <input aria-label="新建标签名称" value={newTagName} onChange={(event) => setNewTagName(event.target.value)} placeholder="新建标签" />
-          <button type="button" className="secondary" onClick={addTag} disabled={busy}>添加标签</button>
-        </div>
+          </div>
+          <div className="organization-create">
+            <input aria-label="新建分类名称" value={newCategoryName} onChange={(event) => setNewCategoryName(event.target.value)} placeholder="新建分类" />
+            <button type="button" className="secondary" onClick={addCategory} disabled={busy}>添加分类</button>
+            <input aria-label="新建标签名称" value={newTagName} onChange={(event) => setNewTagName(event.target.value)} placeholder="新建标签" />
+            <button type="button" className="secondary" onClick={addTag} disabled={busy}>添加标签</button>
+          </div>
+        </>}
       </div>
-      <div className="notes-layout">
+      <div className={`notes-layout${mobileEditorOpen ? " mobile-editor-open" : ""}`}>
         <aside className="note-list" aria-label="正式笔记列表">
           <form className="note-search" onSubmit={submitSearch}>
             <span className="field-label">关键词检索</span>
@@ -1051,7 +1095,10 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               <span className="label">{editingId ? "编辑正式笔记" : "新建正式笔记"}</span>
               <h3>{editingId ? "确认最新内容" : "记录一条新知识"}</h3>
             </div>
-            {editingId && <button type="button" className="secondary danger" onClick={remove} disabled={busy}>删除</button>}
+            <div className="note-editor-heading-actions">
+              <button type="button" className="secondary mobile-only" onClick={() => setMobileEditorOpen(false)} disabled={busy}>返回列表</button>
+              {editingId && <button type="button" className="secondary danger" onClick={remove} disabled={busy}>删除</button>}
+            </div>
           </div>
           {editingId && semanticIndex && (
             <div className={semanticIndex.status === "ready" ? "test-result success" : "test-result failure"}>
@@ -1311,6 +1358,21 @@ function App() {
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [notesRefreshKey, setNotesRefreshKey] = useState(0);
+  const [activeSection, setActiveSection] = useState<WorkspaceSection>(() => sectionFromHash());
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    const syncSection = () => setActiveSection(sectionFromHash());
+    window.addEventListener("hashchange", syncSection);
+    if (!window.location.hash) window.location.hash = "#notes";
+    return () => window.removeEventListener("hashchange", syncSection);
+  }, []);
+
+  const navigate = (section: WorkspaceSection) => {
+    setActiveSection(section);
+    setMobileNavOpen(false);
+    window.location.hash = `#${section}`;
+  };
 
   useEffect(() => {
     Promise.allSettled([getRuntime(), getReady()]).then(([runtimeResult, readyResult]) => {
@@ -1334,6 +1396,9 @@ function App() {
         : await register(email, password);
       setUser(response.user);
       setToken(response.access_token);
+      setActiveSection(response.user.role === "admin" ? "admin" : "notes");
+      setMobileNavOpen(false);
+      window.location.hash = response.user.role === "admin" ? "#admin" : "#notes";
       if (response.user.role === "admin") {
         setConfigs({ ocr: null, embedding: null, llm: null });
         setCapabilityStatuses({
@@ -1380,6 +1445,9 @@ function App() {
     });
     setAdapters([]);
     setWizardOpen(false);
+    setActiveSection("notes");
+    setMobileNavOpen(false);
+    window.location.hash = "#notes";
     setPassword("");
   };
 
@@ -1416,114 +1484,125 @@ function App() {
     else setWizardOpen(false);
   };
 
-  return (
-    <main className="shell">
-      <section className="hero">
-        <p className="eyebrow">WAYFINDER · T06</p>
-        <h1>知笺</h1>
-        <p className="subtitle">本地运行的正式笔记管理系统</p>
-      </section>
-
-      {state.error && <p className="banner error">后端暂不可用：{state.error}</p>}
-
-      <section className="cards" aria-label="运行状态">
-        <article className="card">
-          <span className="label">API 状态</span>
-          <strong className={ready?.status === "ready" ? "ok" : "warn"}>
-            {ready?.status === "ready" ? "已就绪" : ready?.status === "not_ready" ? "依赖不可用" : "等待依赖"}
-          </strong>
-          <p>服务：{runtime?.service ?? "—"}</p>
-          {dependencyErrors && <p className="error-detail">{dependencyErrors}</p>}
-        </article>
-        <article className="card">
-          <span className="label">数据存储</span>
-          <strong>{runtime?.database_backend === "postgresql" ? "PostgreSQL 16" : "—"}</strong>
-          <p>应用目录：{runtime?.storage_root_configured ? "已配置" : "—"}</p>
-        </article>
-        <article className="card">
-          <span className="label">AI 运行模式</span>
-          <strong className={isOffline ? "warn" : "ok"}>{runtime?.ai_runtime ?? "—"}</strong>
-          <p>{isOffline ? "仅用于确定性测试，不代表正式演示效果" : "正式演示使用真实服务适配器"}</p>
-        </article>
-      </section>
-
-      {!user || !token ? (
-        <section className="panel auth-panel">
+  if (!user || !token) {
+    return (
+      <main className="auth-shell">
+        <div className="auth-brand">
+          <div className="brand-mark">知</div>
           <div>
-            <span className="label">用户配置</span>
-            <h2>{authMode === "login" ? "登录后管理 AI 服务" : "注册知笺账户"}</h2>
-            <p>API Key 只会以遮蔽形式显示，浏览器不会保存明文密钥。</p>
+            <p className="eyebrow">WAYFINDER · T06</p>
+            <strong>知笺</strong>
           </div>
-          <form onSubmit={authenticate}>
-            <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
-            {authError && <p className="form-error">{authError}</p>}
-            <div className="actions">
-              <button type="submit">{authMode === "login" ? "登录" : "注册"}</button>
-              <button type="button" className="secondary" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
-                {authMode === "login" ? "创建账户" : "已有账户，登录"}
-              </button>
-            </div>
-          </form>
-        </section>
-      ) : (
-        <>
-          <section className="panel account-bar">
-            <div><span className="label">当前账户</span><strong>{user.email}</strong></div>
-            <div className="actions">
-              <button className="secondary" onClick={() => { setWizardIndex(0); setWizardOpen(true); }}>配置向导</button>
-              <button className="secondary" onClick={logout}>退出登录</button>
-            </div>
+        </div>
+        <div className="auth-layout">
+          <section className="auth-intro">
+            <span className="label">本地知识工作台</span>
+            <h1>把零散想法，<em>变成可检索的知识。</em></h1>
+            <p>记录正式笔记，校对图片草稿，并在自己的知识范围内进行检索和问答。</p>
+            <div className="auth-promise"><span>✓</span><div><strong>你的内容留在当前账户</strong><small>API Key 只以遮蔽形式显示，浏览器不会保存明文密钥。</small></div></div>
           </section>
+          <section className="panel auth-panel">
+            <div>
+              <span className="label">{authMode === "login" ? "欢迎回来" : "创建账户"}</span>
+              <h2>{authMode === "login" ? "登录知笺" : "注册知笺账户"}</h2>
+              <p>{authMode === "login" ? "继续整理你的个人知识库。" : "开始建立属于你的私人知识库。"}</p>
+            </div>
+            <form onSubmit={authenticate}>
+              <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+              <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
+              {authError && <p className="form-error">{authError}</p>}
+              <div className="actions">
+                <button type="submit">{authMode === "login" ? "登录" : "注册"}</button>
+                <button type="button" className="secondary" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}>
+                  {authMode === "login" ? "创建账户" : "已有账户，登录"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+        <section className="public-status" aria-label="运行状态">
+          <div><span className={`status-dot ${ready?.status === "ready" ? "is-ok" : "is-warn"}`} /><span>API {ready?.status === "ready" ? "已就绪" : "等待依赖"}</span></div>
+          <div><span className="status-dot is-ok" /><span>{runtime?.database_backend === "postgresql" ? "PostgreSQL 16" : "数据存储检查中"}</span></div>
+          <div><span className={`status-dot ${isOffline ? "is-warn" : "is-ok"}`} /><span>AI {runtime?.ai_runtime ?? "运行模式检查中"}</span></div>
+        </section>
+        {state.error && <p className="banner error">后端暂不可用：{state.error}</p>}
+      </main>
+    );
+  }
+
+  const visibleNavigation = navigationItems.filter((item) => user.role === "admin" ? item.id === "admin" : item.id !== "admin");
+  const activeContent = sectionContent[activeSection];
+
+  return (
+    <main className="app-shell">
+      <aside className={`sidebar${mobileNavOpen ? " open" : ""}`}>
+        <div className="sidebar-brand">
+          <div className="brand-mark">知</div>
+          <div><strong>知笺</strong><span>WAYFINDER · T06</span></div>
+        </div>
+        <div className="sidebar-label">工作区</div>
+        <nav className="main-nav" aria-label="主导航">
+          {visibleNavigation.map((item) => (
+            <button type="button" key={item.id} className={`nav-item${activeSection === item.id ? " active" : ""}`} onClick={() => navigate(item.id)}>
+              <span className="nav-icon" aria-hidden="true">{item.icon}</span>
+              <span><strong>{item.label}</strong><small>{item.description}</small></span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="sidebar-runtime"><span className={`status-dot ${ready?.status === "ready" ? "is-ok" : "is-warn"}`} /><span>API {ready?.status === "ready" ? "已就绪" : "等待依赖"}</span></div>
+          <div className="sidebar-user"><span className="avatar">{user.email.slice(0, 1).toUpperCase()}</span><div><strong>{user.email}</strong><small>{user.role === "admin" ? "管理员" : "个人账户"}</small></div></div>
+        </div>
+      </aside>
+      {mobileNavOpen && <button type="button" className="nav-scrim" aria-label="关闭导航" onClick={() => setMobileNavOpen(false)} />}
+      <div className="workspace">
+        <header className="topbar">
+          <button type="button" className="menu-button" aria-label="打开导航" onClick={() => setMobileNavOpen(true)}><span /><span /><span /></button>
+          <div className="breadcrumbs"><span>知笺</span><b>/</b><strong>{activeContent.title}</strong></div>
+          <div className="topbar-actions">
+            <span className="account-email">{user.email}</span>
+            <button type="button" className="topbar-button" onClick={logout}>退出登录</button>
+          </div>
+        </header>
+        {state.error && <p className="banner error">后端暂不可用：{state.error}</p>}
+        <section className="section-intro">
+          <div><span className="label">{activeContent.eyebrow}</span><h1>{activeContent.title}</h1><p>{activeContent.description}</p></div>
+          {activeSection === "notes" && <button type="button" onClick={() => navigate("notes")}>＋ 新建笔记</button>}
+          {activeSection === "drafts" && <span className="section-kicker">图片 → 校对 → 正式笔记</span>}
+          {activeSection === "sessions" && <span className="section-kicker">RAG · 仅限个人知识库</span>}
+        </section>
+        <div className="workspace-content">
           {user.role === "admin" ? <AdminPanel token={token} /> : <>
-          <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />
-          <NotesPanel token={token} refreshKey={notesRefreshKey} />
-          <NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} />
-          {wizardOpen ? (
-            <section className="panel wizard" aria-label="AI 服务配置向导">
-              <div className="wizard-heading">
-                <div>
-                  <span className="label">AI 服务配置</span>
-                  <h2>配置 {currentWizardCapability.label}</h2>
-                </div>
-                <span className="muted">步骤 {wizardIndex + 1} / {capabilities.length}</span>
-              </div>
-      <ConfigCard
-                capability={currentWizardCapability.id}
-                label={currentWizardCapability.label}
-                hint={currentWizardCapability.hint}
-                token={token}
-                config={configs[currentWizardCapability.id]}
-                adapters={adapters}
-                capabilityStatus={capabilityStatuses[currentWizardCapability.id]}
-                onChanged={(config) => updateConfiguration(currentWizardCapability.id, config)}
-                onSaved={advanceWizard}
-              />
-              <div className="wizard-actions">
-                <button type="button" className="secondary" onClick={skipWizard}>跳过向导</button>
-                <button type="button" className="secondary" onClick={advanceWizard}>稍后配置此项</button>
-              </div>
-            </section>
-          ) : (
-            <section className="config-grid" aria-label="AI 服务配置">
-              {capabilities.map(({ id, label, hint }) => (
-                <ConfigCard
-                  key={id}
-                  capability={id}
-                  label={label}
-                  hint={hint}
-                  token={token}
-                  config={configs[id]}
-                  adapters={adapters}
-                  capabilityStatus={capabilityStatuses[id]}
-                  onChanged={(config) => updateConfiguration(id, config)}
-                />
-              ))}
-            </section>
+          {activeSection === "notes" && (
+            <>
+              {wizardOpen && <section className="setup-callout"><div><span className="setup-icon">✦</span><div><strong>AI 服务还未配置</strong><p>基础笔记和关键词检索可以直接使用；需要 OCR、语义检索或问答时，再完成配置。</p></div></div><button type="button" className="secondary" onClick={() => navigate("settings")}>去配置</button></section>}
+              <NotesPanel token={token} refreshKey={notesRefreshKey} />
+            </>
+          )}
+          {activeSection === "drafts" && <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />}
+          {activeSection === "sessions" && <NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} />}
+          {activeSection === "settings" && (
+            <>
+              <section className="status-overview" aria-label="运行状态">
+                <article><span className="label">API 状态</span><strong className={ready?.status === "ready" ? "ok" : "warn"}>{ready?.status === "ready" ? "已就绪" : ready?.status === "not_ready" ? "依赖不可用" : "等待依赖"}</strong><p>服务：{runtime?.service ?? "—"}</p></article>
+                <article><span className="label">数据存储</span><strong>{runtime?.database_backend === "postgresql" ? "PostgreSQL 16" : "—"}</strong><p>应用目录：{runtime?.storage_root_configured ? "已配置" : "—"}</p></article>
+                <article><span className="label">AI 运行模式</span><strong className={isOffline ? "warn" : "ok"}>{runtime?.ai_runtime ?? "—"}</strong><p>{isOffline ? "确定性测试模式" : "真实服务适配器"}</p></article>
+              </section>
+              {dependencyErrors && <p className="banner error">依赖检查：{dependencyErrors}</p>}
+              {wizardOpen ? (
+                <section className="panel wizard" aria-label="AI 服务配置向导">
+                  <div className="wizard-heading"><div><span className="label">首次配置</span><h2>配置 {currentWizardCapability.label}</h2><p>完成后可以随时在下方修改服务配置。</p></div><span className="step-badge">步骤 {wizardIndex + 1} / {capabilities.length}</span></div>
+                  <ConfigCard capability={currentWizardCapability.id} label={currentWizardCapability.label} hint={currentWizardCapability.hint} token={token} config={configs[currentWizardCapability.id]} adapters={adapters} capabilityStatus={capabilityStatuses[currentWizardCapability.id]} onChanged={(config) => updateConfiguration(currentWizardCapability.id, config)} onSaved={advanceWizard} />
+                  <div className="wizard-actions"><button type="button" className="secondary" onClick={skipWizard}>跳过向导</button><button type="button" className="secondary" onClick={advanceWizard}>稍后配置此项</button></div>
+                </section>
+              ) : (
+                <section className="config-grid" aria-label="AI 服务配置">{capabilities.map(({ id, label, hint }) => <ConfigCard key={id} capability={id} label={label} hint={hint} token={token} config={configs[id]} adapters={adapters} capabilityStatus={capabilityStatuses[id]} onChanged={(config) => updateConfiguration(id, config)} />)}</section>
+              )}
+            </>
           )}
           </>}
-        </>
-      )}
+        </div>
+      </div>
     </main>
   );
 }
