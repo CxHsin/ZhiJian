@@ -95,9 +95,7 @@ def test_sessions_and_messages_are_isolated_and_filters_limit_evidence(tmp_path:
         category = client.post(
             "/api/v1/categories", headers=alice_headers, json={"name": "项目"}
         ).json()
-        create_note(
-            client, alice_headers, "允许笔记", "alpha evidence", category_id=category["id"]
-        )
+        create_note(client, alice_headers, "允许笔记", "alpha evidence", category_id=category["id"])
         create_note(client, alice_headers, "排除笔记", "alpha evidence")
         create_note(client, bob_headers, "他人笔记", "alpha evidence")
         configure_llm(client, alice_headers)
@@ -109,9 +107,12 @@ def test_sessions_and_messages_are_isolated_and_filters_limit_evidence(tmp_path:
         )
         assert created.status_code == 201
         session_id = created.json()["id"]
-        assert client.get(
-            f"/api/v1/note-search-sessions/{session_id}", headers=bob_headers
-        ).status_code == 404
+        assert (
+            client.get(
+                f"/api/v1/note-search-sessions/{session_id}", headers=bob_headers
+            ).status_code
+            == 404
+        )
         answer = client.post(
             f"/api/v1/note-search-sessions/{session_id}/messages",
             headers=alice_headers,
@@ -152,8 +153,8 @@ def test_follow_up_sends_only_allowed_session_context_and_note_evidence(tmp_path
         ]
 
 
-def test_insufficient_evidence_refuses_without_calling_llm(tmp_path: Path) -> None:
-    llm = CapturingLLM(AIResult.success("llm", {"text": "不应出现"}, deterministic=False))
+def test_insufficient_evidence_uses_model_knowledge(tmp_path: Path) -> None:
+    llm = CapturingLLM(AIResult.success("llm", {"text": "模型补充回答"}, deterministic=False))
     app = create_app(settings(tmp_path), real_adapters={"llm": llm})
     with TestClient(app) as client:
         user = register(client, "t12-refuse@example.com")
@@ -168,12 +169,13 @@ def test_insufficient_evidence_refuses_without_calling_llm(tmp_path: Path) -> No
         )
 
         assert response.status_code == 200
-        assert response.json()["assistant_message"]["content"] == "当前笔记不足以回答"
+        assert response.json()["assistant_message"]["content"] == "模型补充回答"
         assert response.json()["assistant_message"]["citations"] == []
-        assert llm.requests == []
+        assert len(llm.requests) == 1
+        assert llm.requests[0]["evidence"] == []
 
 
-def test_low_similarity_is_insufficient_evidence_and_skips_llm(tmp_path: Path) -> None:
+def test_low_similarity_falls_back_without_citations(tmp_path: Path) -> None:
     embedding = SequenceEmbedding(
         [
             AIResult.success(
@@ -188,7 +190,7 @@ def test_low_similarity_is_insufficient_evidence_and_skips_llm(tmp_path: Path) -
             ),
         ]
     )
-    llm = CapturingLLM(AIResult.success("llm", {"text": "不应出现"}, deterministic=False))
+    llm = CapturingLLM(AIResult.success("llm", {"text": "模型补充回答"}, deterministic=False))
     app = create_app(settings(tmp_path), real_adapters={"embedding": embedding, "llm": llm})
     with TestClient(app) as client:
         user = register(client, "t12-low-similarity@example.com")
@@ -217,9 +219,10 @@ def test_low_similarity_is_insufficient_evidence_and_skips_llm(tmp_path: Path) -
         )
 
         assert response.status_code == 200
-        assert response.json()["assistant_message"]["content"] == "当前笔记不足以回答"
+        assert response.json()["assistant_message"]["content"] == "模型补充回答"
         assert response.json()["assistant_message"]["citations"] == []
-        assert llm.requests == []
+        assert len(llm.requests) == 1
+        assert llm.requests[0]["evidence"] == []
 
 
 def test_llm_failure_is_safe_and_does_not_return_fake_answer(tmp_path: Path) -> None:
@@ -252,3 +255,235 @@ def test_llm_failure_is_safe_and_does_not_return_fake_answer(tmp_path: Path) -> 
             "recovery_direction": "检查 API Key 和服务权限后重试",
         }
         assert "raw provider details" not in response.text
+
+
+def test_empty_notebook_chat_and_session_management(tmp_path: Path) -> None:
+    llm = CapturingLLM(AIResult.success("llm", {"text": "你好！"}, deterministic=False))
+    with TestClient(create_app(settings(tmp_path), real_adapters={"llm": llm})) as client:
+        alice = bearer(str(register(client, "manage-alice@example.com")["access_token"]))
+        bob = bearer(str(register(client, "manage-bob@example.com")["access_token"]))
+        configure_llm(client, alice)
+        session = client.post("/api/v1/note-search-sessions", headers=alice, json={}).json()
+        path = f"/api/v1/note-search-sessions/{session['id']}"
+        response = client.post(path + "/messages", headers=alice, json={"question": "你好"})
+        assert response.status_code == 200
+        assert response.json()["assistant_message"]["content"] == "你好！"
+        assert response.json()["assistant_message"]["citations"] == []
+        assert response.json()["session"]["title"] == "你好"
+        assert client.patch(path, headers=bob, json={"title": "越权"}).status_code == 404
+        assert client.delete(path, headers=bob).status_code == 404
+        assert (
+            client.patch(path, headers=alice, json={"title": "我的聊天"}).json()["title"]
+            == "我的聊天"
+        )
+        client.post(path + "/messages", headers=alice, json={"question": "继续"})
+        assert client.get(path, headers=alice).json()["title"] == "我的聊天"
+        note = create_note(client, alice, "保留笔记", "独立内容")
+        assert client.delete(path, headers=alice).status_code == 204
+        assert client.get(path, headers=alice).status_code == 404
+        assert client.get("/api/v1/notes", headers=alice).json()["items"][0]["id"] == note["id"]
+
+
+def test_chat_image_text_is_owner_checked_and_kept_for_follow_up(tmp_path: Path) -> None:
+    import base64
+
+    class CapturingOCR(CapturingLLM):
+        capability = "ocr"
+
+    llm = CapturingLLM(AIResult.success("llm", {"text": "图片中有 OCR 123"}, deterministic=False))
+    ocr = CapturingOCR(AIResult.success("ocr", {"text": "OCR 123"}, deterministic=False))
+    with TestClient(
+        create_app(settings(tmp_path), real_adapters={"llm": llm, "ocr": ocr})
+    ) as client:
+        alice = bearer(str(register(client, "image-alice@example.com")["access_token"]))
+        bob = bearer(str(register(client, "image-bob@example.com")["access_token"]))
+        configure_llm(client, alice)
+        assert (
+            client.put(
+                "/api/v1/ai-configurations/ocr",
+                headers=alice,
+                json={
+                    "service_type": "json",
+                    "endpoint": "https://example.test/ocr",
+                    "api_key": "test-key",
+                },
+            ).status_code
+            == 200
+        )
+        image = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        draft = client.post(
+            "/api/v1/note-drafts", headers=alice, files={"file": ("scan.png", image, "image/png")}
+        ).json()
+        session = client.post("/api/v1/note-search-sessions", headers=alice, json={}).json()
+        path = f"/api/v1/note-search-sessions/{session['id']}/messages"
+        response = client.post(
+            path, headers=alice, json={"question": "图片写了什么", "image_draft_ids": [draft["id"]]}
+        )
+        assert response.status_code == 200
+        assert "OCR 123" in llm.requests[-1]["question"]
+        assert response.json()["user_message"]["attachments"][0]["filename"] == "scan.png"
+        client.post(path, headers=alice, json={"question": "继续解释"})
+        assert "OCR 123" in llm.requests[-1]["session_context"][0]["content"]
+        other = client.post("/api/v1/note-search-sessions", headers=bob, json={}).json()
+        assert (
+            client.post(
+                f"/api/v1/note-search-sessions/{other['id']}/messages",
+                headers=bob,
+                json={"question": "查看", "image_draft_ids": [draft["id"]]},
+            ).status_code
+            == 404
+        )
+        assert client.get("/api/v1/notes", headers=alice).json()["items"] == []
+
+
+def test_model_can_read_and_update_owned_notes(tmp_path):
+    import json
+
+    class ToolLLM:
+        capability = "llm"
+        mode = "real"
+        deterministic = False
+        note_id = None
+        seen = []
+
+        def invoke_with_timeout(self, request, timeout_seconds):
+            self.seen.append(request)
+            messages = request.get("tool_messages", [])
+            if not messages:
+                name, args = "list_notes", {}
+            elif len(messages) == 2:
+                listing = json.loads(messages[-1]["content"])
+                assert listing["total"] == 1
+                self.note_id = listing["items"][0]["id"]
+                name, args = "read_note", {"note_id": self.note_id}
+            elif len(messages) == 4:
+                note = json.loads(messages[-1]["content"])
+                name, args = (
+                    "update_note",
+                    {
+                        "note_id": self.note_id,
+                        "title": note["title"],
+                        "body": note["body"] + " Added.",
+                        "expected_updated_at": note["updated_at"],
+                    },
+                )
+            else:
+                assert json.loads(messages[-1]["content"])["saved"]
+                return AIResult.success("llm", {"text": "Updated the note."}, deterministic=False)
+            return AIResult.success(
+                "llm",
+                {
+                    "text": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_" + str(len(messages)),
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                },
+                deterministic=False,
+            )
+
+    llm = ToolLLM()
+    app = create_app(settings=settings(tmp_path), real_adapters={"llm": llm})
+    with TestClient(app) as client:
+        owner = bearer(str(register(client, "tool-owner@example.com")["access_token"]))
+        other = bearer(str(register(client, "tool-other@example.com")["access_token"]))
+        configure_llm(client, owner)
+        note = create_note(client, owner, "My note", "Original.")
+        create_note(client, other, "Private", "Secret.")
+        session = client.post(
+            "/api/v1/note-search-sessions", headers=owner, json={"title": "Tools"}
+        ).json()
+        response = client.post(
+            f"/api/v1/note-search-sessions/{session['id']}/messages",
+            headers=owner,
+            json={"question": "Add Added to my note."},
+        )
+        assert response.status_code == 200
+        assert response.json()["assistant_message"]["content"] == "Updated the note.", (
+            response.json()
+        )
+        assert len(response.json()["assistant_message"]["tool_events"]) == 3
+        stored = client.get(f"/api/v1/notes/{note['id']}", headers=owner).json()
+        assert stored["body"] == "Original. Added."
+        assert "tools" in llm.seen[0] and "knowledge_context" in llm.seen[0]
+
+
+def test_note_tools_reject_foreign_and_unread_updates(client):
+    from app.note_tools import NoteTools
+
+    owner_data = register(client, "tool-isolation@example.com")
+    other_data = register(client, "tool-foreign@example.com")
+    owner = bearer(str(owner_data["access_token"]))
+    other = bearer(str(other_data["access_token"]))
+    note = create_note(client, owner, "Owned", "Keep")
+    foreign = create_note(client, other, "Foreign", "Secret")
+    user = client.app.state.auth_store.resolve(str(owner_data["access_token"]))
+    tools = NoteTools(client.app, user, lambda **kwargs: None)
+    assert "error" in tools.execute("read_note", {"note_id": foreign["id"]})
+    args = {
+        "note_id": note["id"],
+        "title": "Owned",
+        "body": "Changed",
+        "expected_updated_at": note["updated_at"],
+    }
+    assert "error" in tools.execute("update_note", args)
+    tools.execute("read_note", {"note_id": note["id"]})
+    client.put(
+        f"/api/v1/notes/{note['id']}", headers=owner, json={"title": "Owned", "body": "Newer"}
+    )
+    assert "error" in tools.execute("update_note", args)
+    assert client.get(f"/api/v1/notes/{note['id']}", headers=owner).json()["body"] == "Newer"
+
+
+def test_tool_calls_survive_provider_protocol():
+    import json
+
+    from app.ai import _parse_provider_result
+
+    calls = [
+        {"id": "one", "type": "function", "function": {"name": "list_notes", "arguments": "{}"}}
+    ]
+    result = _parse_provider_result(
+        "llm",
+        json.dumps({"choices": [{"message": {"content": None, "tool_calls": calls}}]}).encode(),
+        expected_dimension=None,
+    )
+    assert result.payload["tool_calls"] == calls
+
+
+def test_note_tools_create_and_search(client):
+    from app.note_tools import NoteTools
+
+    data = register(client, "tool-create@example.com")
+    user = client.app.state.auth_store.resolve(str(data["access_token"]))
+    tools = NoteTools(client.app, user, lambda **kwargs: None)
+    created = tools.execute("create_note", {"title": "Tool created", "body": "Unique search text"})
+    assert created["saved"]
+    found = tools.execute("search_notes", {"query": "unique"})
+    assert found["total"] == 1 and found["items"][0]["id"] == created["id"]
+    assert "error" in tools.execute("delete_note", {"note_id": created["id"]})
+
+
+def test_chat_stream_events_and_persistence(client):
+    import json
+
+    headers = bearer(str(register(client, "stream@example.com")["access_token"]))
+    session = client.post(
+        "/api/v1/note-search-sessions", headers=headers, json={"title": "Stream"}
+    ).json()
+    path = f"/api/v1/note-search-sessions/{session['id']}"
+    result = client.post(path + "/stream", headers=headers, json={"question": "Hello"})
+    assert result.status_code == 200
+    assert result.headers["x-accel-buffering"] == "no"
+    assert "event: status" in result.text and "event: done" in result.text
+    frames = result.text.split("\n\n")
+    final = next(frame for frame in frames if frame.startswith("event: done"))
+    data = json.loads(final.split("data: ", 1)[1])
+    assert len(data["messages"]) == 2
+    assert client.get(path, headers=headers).json()["messages"] == data["messages"]
+    assert client.post(path + "/stream", json={"question": "Hello"}).status_code == 401

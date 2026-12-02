@@ -1,0 +1,242 @@
+[
+  {
+    "id": "Q01",
+    "text": "事务",
+    "relevant": [
+      "N01"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q02",
+    "text": "怎样减少数据库查询扫描的数据？",
+    "relevant": [
+      "N02"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q03",
+    "text": "怎样唯一标识一条数据库记录？",
+    "relevant": [
+      "N03"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q04",
+    "text": "登录凭据失效以后怎样阻止访问？",
+    "relevant": [
+      "N04"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q05",
+    "text": "用户密码怎样保存比较合适？",
+    "relevant": [
+      "N05"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q06",
+    "text": "权限",
+    "relevant": [
+      "N06"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q07",
+    "text": "截图中的文字怎样转成笔记？",
+    "relevant": [
+      "N07"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q08",
+    "text": "图片笔记确认之前保存在哪里？",
+    "relevant": [
+      "N08"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q09",
+    "text": "重新识别图片会覆盖手工修改吗？",
+    "relevant": [
+      "N09"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q10",
+    "text": "语义检索为什么要求向量长度一致？",
+    "relevant": [
+      "N10"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q11",
+    "text": "余弦",
+    "relevant": [
+      "N11"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q12",
+    "text": "精确匹配和语义匹配怎样一起排序？",
+    "relevant": [
+      "N12"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q13",
+    "text": "长笔记怎样拆成可编码片段？",
+    "relevant": [
+      "N13"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q14",
+    "text": "怎样防止旧索引覆盖新笔记？",
+    "relevant": [
+      "N14"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q15",
+    "text": "保存笔记为什么不用等待向量生成？",
+    "relevant": [
+      "N15"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q16",
+    "text": "降级",
+    "relevant": [
+      "N16"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q17",
+    "text": "删除分类会不会连带删除笔记？",
+    "relevant": [
+      "N17"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q18",
+    "text": "按多个标签过滤时采用什么关系？",
+    "relevant": [
+      "N18"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q19",
+    "text": "回答有来源就一定完全可信吗？",
+    "relevant": [
+      "N19"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q20",
+    "text": "连续聊天怎样控制历史消息长度？",
+    "relevant": [
+      "N20"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q21",
+    "text": "工具",
+    "relevant": [
+      "N21"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q22",
+    "text": "聊天处理中怎样向页面传递状态？",
+    "relevant": [
+      "N22"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q23",
+    "text": "服务密钥怎样加密存储？",
+    "relevant": [
+      "N23"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q24",
+    "text": "怎样追查管理员查看正文的动作？",
+    "relevant": [
+      "N24"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q25",
+    "text": "系统运行次数可以直接归到每个用户吗？",
+    "relevant": [
+      "N25"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q26",
+    "text": "持久化",
+    "relevant": [
+      "N26"
+    ],
+    "type": "literal"
+  },
+  {
+    "id": "Q27",
+    "text": "扫描PDF能直接抽取文字吗？",
+    "relevant": [
+      "N27"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q28",
+    "text": "接口鉴权失败以后应该如何恢复？",
+    "relevant": [
+      "N28"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q29",
+    "text": "OCR文字识别错误怎样计算？",
+    "relevant": [
+      "N29"
+    ],
+    "type": "paraphrase"
+  },
+  {
+    "id": "Q30",
+    "text": "检索首条相关结果的排序如何评价？",
+    "relevant": [
+      "N30"
+    ],
+    "type": "paraphrase"
+  }
+]

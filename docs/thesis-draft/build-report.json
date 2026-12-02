@@ -1,0 +1,16 @@
+{
+  "template_sha256": "3ab9151b46fefe76fbac43ea10795c62a664d2959142e55d9c57a3413eac4aa9",
+  "sections": 6,
+  "paragraphs": 219,
+  "tables": 7,
+  "inline_images": 10,
+  "preserved_parts": {
+    "word/header1.xml": false,
+    "word/footer1.xml": false,
+    "word/footer2.xml": false,
+    "word/footer3.xml": false,
+    "word/footer4.xml": false,
+    "word/footer5.xml": false
+  },
+  "output": "D:\\ZhiJian\\docs\\thesis-draft\\基于OCR与语义检索的笔记管理系统设计与实现-陈鑫-初稿.docx"
+}

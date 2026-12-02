@@ -15,6 +15,9 @@ dependencies = [
   "cryptography>=44,<47",
   "keyring>=25,<26",
   "python-multipart>=0.0.20,<1",
+  "pymupdf>=1.25,<2",
+  "python-docx>=1.1,<2",
+  "python-pptx>=1.0,<2",
 ]
 
 [project.optional-dependencies]

@@ -201,6 +201,8 @@ def test_real_mode_contract_returns_normalized_capabilities(tmp_path) -> None:
         "deterministic": False,
         "payload": {"text": "真实回答"},
     }
+
+
 def test_real_mode_without_configuration_is_unavailable_and_not_fabricated(tmp_path) -> None:
     app = create_app(_real_settings(tmp_path))
 
@@ -530,9 +532,7 @@ def test_real_custom_adapters_receive_minimized_requests_and_no_web_search(
             "/api/v1/test/ai/llm",
             json={
                 "question": "question",
-                "evidence": [
-                    {"title": "Note", "snippet": "fact", "secret": "evidence-secret"}
-                ],
+                "evidence": [{"title": "Note", "snippet": "fact", "secret": "evidence-secret"}],
                 "session_context": [
                     {"role": "user", "content": "prior", "secret": "context-secret"}
                 ],
@@ -781,9 +781,7 @@ def test_custom_real_adapter_retries_transport_failure(tmp_path) -> None:
 
     app = create_app(
         _real_settings(tmp_path),
-        real_services={
-            "ocr": _config("ocr", "http://127.0.0.1:1", max_retries=1)
-        },
+        real_services={"ocr": _config("ocr", "http://127.0.0.1:1", max_retries=1)},
         real_adapters={"ocr": _RetryingAdapter()},
     )
 
@@ -983,6 +981,7 @@ def test_formal_demo_requires_timeout_aware_custom_adapter(tmp_path) -> None:
         formal_demo=True,
         storage_root=tmp_path / "app-data",
     )
+
     class _NoTimeoutAdapter:
         capability = "ocr"
         mode = "real"
@@ -1228,3 +1227,52 @@ def test_malformed_real_service_endpoint_is_invalid_parameters(tmp_path, endpoin
         response = client.post("/api/v1/test/ai/ocr", json={"image": "image"})
 
     assert response.json()["failure"]["category"] == "invalid_parameters"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_cloudflare_ocr_native_protocol(real_service, nested) -> None:
+    from app.ai import RealServiceAdapter
+
+    endpoint, state = real_service
+    payload = {"answer": "笔记测试\nOCR 123"}
+    state.responses.append(
+        (200, {"success": True, "result": {"result": payload} if nested else payload})
+    )
+    config = ServiceConfig(
+        capability="ocr",
+        service_type="cloudflare_ocr",
+        endpoint=endpoint + "/client/v4/accounts/test/ai/v1",
+        api_key="test-secret",
+        model="@cf/moondream/moondream3.1-9B-A2B",
+    )
+    result = RealServiceAdapter("ocr", config).invoke({"image": "data:image/png;base64,dGVzdA=="})
+    assert result.succeeded
+    assert result.payload["text"] == "笔记测试\nOCR 123"
+    assert (
+        state.requests[0]["path"]
+        == "/client/v4/accounts/test/ai/run/@cf/moondream/moondream3.1-9B-A2B"
+    )
+    body = json.loads(state.requests[0]["body"])
+    assert body["task"] == "query"
+    assert body["reasoning"] is False
+    assert body["image"] == "data:image/png;base64,dGVzdA=="
+    assert body["question"]
+    assert "model" not in body
+
+
+def test_cloudflare_ocr_empty_provider_result_is_not_success(real_service) -> None:
+    from app.ai import RealServiceAdapter
+
+    endpoint, state = real_service
+    state.responses.append((200, {"success": True, "result": {}}))
+    result = RealServiceAdapter(
+        "ocr",
+        ServiceConfig(
+            capability="ocr",
+            service_type="cloudflare_ocr",
+            endpoint=endpoint + "/ai/run",
+            api_key="test-key",
+            model="@cf/moondream/moondream3.1-9B-A2B",
+        ),
+    ).invoke({"image": "data:image/png;base64,dGVzdA=="})
+    assert result.failure.category == "incompatible_response"

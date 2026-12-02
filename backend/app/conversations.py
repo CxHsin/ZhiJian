@@ -18,7 +18,7 @@ SessionRole = Literal["user", "assistant"]
 class NoteSearchSessionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(default="新的笔记检索会话", min_length=1, max_length=200)
+    title: str = Field(default="新对话", min_length=1, max_length=200)
     category_id: UUID | None = None
     tag_ids: list[UUID] = Field(default_factory=list)
 
@@ -42,6 +42,7 @@ class NoteSearchQuestionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=4_000)
+    image_draft_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
     @field_validator("question")
     @classmethod
@@ -79,6 +80,12 @@ class NoteSearchSessionStore(Protocol):
     def create_for_owner(
         self, owner_id: UUID, payload: NoteSearchSessionInput
     ) -> NoteSearchSession: ...
+
+    def rename_for_owner(
+        self, session_id: UUID, owner_id: UUID, title: str
+    ) -> NoteSearchSession | None: ...
+
+    def delete_for_owner(self, session_id: UUID, owner_id: UUID) -> bool: ...
 
     def list_for_owner(self, owner_id: UUID) -> list[NoteSearchSession]: ...
 
@@ -142,6 +149,25 @@ class InMemoryNoteSearchSessionStore:
             self._messages[session.id] = []
             return session
 
+    def rename_for_owner(
+        self, session_id: UUID, owner_id: UUID, title: str
+    ) -> NoteSearchSession | None:
+        with self._lock:
+            session = self.get_for_owner(session_id, owner_id)
+            if session is None:
+                return None
+            updated = replace(session, title=title, updated_at=datetime.now(UTC))
+            self._sessions[session_id] = updated
+            return updated
+
+    def delete_for_owner(self, session_id: UUID, owner_id: UUID) -> bool:
+        with self._lock:
+            if self.get_for_owner(session_id, owner_id) is None:
+                return False
+            del self._sessions[session_id]
+            self._messages.pop(session_id, None)
+            return True
+
     def list_for_owner(self, owner_id: UUID) -> list[NoteSearchSession]:
         with self._lock:
             return _sort_sessions(
@@ -153,9 +179,7 @@ class InMemoryNoteSearchSessionStore:
             session = self._sessions.get(session_id)
             return session if session is not None and session.owner_id == owner_id else None
 
-    def list_messages_for_owner(
-        self, session_id: UUID, owner_id: UUID
-    ) -> list[NoteSearchMessage]:
+    def list_messages_for_owner(self, session_id: UUID, owner_id: UUID) -> list[NoteSearchMessage]:
         with self._lock:
             session = self._sessions.get(session_id)
             if session is None or session.owner_id != owner_id:
@@ -286,6 +310,25 @@ class PostgresNoteSearchSessionStore:
                 )
                 return self._session(cursor.fetchone())
 
+    def rename_for_owner(
+        self, session_id: UUID, owner_id: UUID, title: str
+    ) -> NoteSearchSession | None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE app_note_search_sessions SET title = %s, updated_at = now() "
+                "WHERE id = %s AND user_id = %s",
+                (title, session_id, owner_id),
+            )
+        return self.get_for_owner(session_id, owner_id)
+
+    def delete_for_owner(self, session_id: UUID, owner_id: UUID) -> bool:
+        with self._connect() as connection:
+            result = connection.execute(
+                "DELETE FROM app_note_search_sessions WHERE id = %s AND user_id = %s",
+                (session_id, owner_id),
+            )
+            return result.rowcount > 0
+
     def list_for_owner(self, owner_id: UUID) -> list[NoteSearchSession]:
         with self._connect() as connection:
             with connection.cursor() as cursor:
@@ -306,9 +349,7 @@ class PostgresNoteSearchSessionStore:
                 row = cursor.fetchone()
         return None if row is None else self._session(row)
 
-    def list_messages_for_owner(
-        self, session_id: UUID, owner_id: UUID
-    ) -> list[NoteSearchMessage]:
+    def list_messages_for_owner(self, session_id: UUID, owner_id: UUID) -> list[NoteSearchMessage]:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(

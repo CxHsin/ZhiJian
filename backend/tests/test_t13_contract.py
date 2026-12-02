@@ -15,6 +15,7 @@ PNG = (
     b"\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
 )
 
+
 def register(client: TestClient, email: str) -> dict[str, object]:
     response = client.post(
         "/api/v1/auth/register",
@@ -49,24 +50,18 @@ def test_admin_can_manage_accounts_and_reset_login(client: TestClient) -> None:
     }
     assert all("password" not in item for item in accounts.json()["items"])
 
-    disabled = client.post(
-        f"/api/v1/admin/users/{other_id}/disable", headers=bearer(admin_token)
-    )
+    disabled = client.post(f"/api/v1/admin/users/{other_id}/disable", headers=bearer(admin_token))
     assert disabled.status_code == 200
     assert disabled.json()["status"] == "disabled"
     assert client.get("/api/v1/auth/me", headers=bearer(other_token)).status_code == 403
 
-    enabled = client.post(
-        f"/api/v1/admin/users/{other_id}/enable", headers=bearer(admin_token)
-    )
+    enabled = client.post(f"/api/v1/admin/users/{other_id}/enable", headers=bearer(admin_token))
     assert enabled.status_code == 200
     assert enabled.json()["status"] == "active"
     restored = client.get("/api/v1/auth/me", headers=bearer(other_token))
     assert restored.status_code == 200
 
-    reset = client.post(
-        f"/api/v1/admin/users/{other_id}/reset-login", headers=bearer(admin_token)
-    )
+    reset = client.post(f"/api/v1/admin/users/{other_id}/reset-login", headers=bearer(admin_token))
     assert reset.status_code == 204
     assert client.get("/api/v1/auth/me", headers=bearer(other_token)).status_code == 401
 
@@ -99,7 +94,11 @@ def test_admin_observability_is_aggregate_and_redacted(client: TestClient) -> No
     assert {item["capability"] for item in body["services"]} == {"ocr", "embedding", "llm"}
     assert set(body["metrics"]) == {"requests", "successes", "failures", "latency", "capabilities"}
     assert set(body["semantic_index_queue"]) == {
-        "pending", "processing", "completed", "failed", "superseded"
+        "pending",
+        "processing",
+        "completed",
+        "failed",
+        "superseded",
     }
     ocr = next(item for item in body["services"] if item["capability"] == "ocr")
     assert ocr["status"] == "available"
@@ -186,9 +185,7 @@ def test_admin_real_service_status_requires_verified_configuration(tmp_path: Pat
         assert saved.status_code == 200
         assert saved.json()["status"] == "unavailable"
 
-        observation = client.get(
-            "/api/v1/admin/observability", headers=bearer(admin_token)
-        )
+        observation = client.get("/api/v1/admin/observability", headers=bearer(admin_token))
 
     assert observation.status_code == 200
     ocr = next(item for item in observation.json()["services"] if item["capability"] == "ocr")
@@ -220,9 +217,7 @@ def test_admin_cannot_read_or_modify_user_content(client: TestClient) -> None:
     category = client.post(
         "/api/v1/categories", headers=owner_headers, json={"name": "private category"}
     ).json()
-    tag = client.post(
-        "/api/v1/tags", headers=owner_headers, json={"name": "private tag"}
-    ).json()
+    tag = client.post("/api/v1/tags", headers=owner_headers, json={"name": "private tag"}).json()
     owned_resource = client.post(
         "/api/v1/test/owned-resources",
         headers=owner_headers,
@@ -326,3 +321,88 @@ def test_admin_routes_require_admin_role(client: TestClient) -> None:
         response = client.get(path, headers=headers)
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "ADMIN_REQUIRED"
+
+
+def test_admin_observability_serializes_database_datetime(client: TestClient) -> None:
+    from datetime import UTC, datetime
+
+    admin = register(client, "datetime-admin@example.com")
+    token = make_admin(client, admin)
+    metrics = client.app.state.runtime_metrics
+    original_snapshot = metrics.snapshot
+
+    def snapshot_with_datetime():
+        result = original_snapshot()
+        result["database_timestamp"] = datetime(2026, 11, 22, tzinfo=UTC)
+        return result
+
+    metrics.snapshot = snapshot_with_datetime
+    response = client.get("/api/v1/admin/observability", headers=bearer(token))
+    assert response.status_code == 200
+    assert response.json()["metrics"]["database_timestamp"].startswith("2026-11-22")
+
+
+def test_admin_account_details_and_audited_content(client: TestClient) -> None:
+    admin = register(client, "detail-admin@example.com")
+    owner = register(client, "detail-owner@example.com")
+    stranger = register(client, "detail-stranger@example.com")
+    admin_headers = bearer(make_admin(client, admin))
+    owner_headers = bearer(str(owner["access_token"]))
+    user_id = owner["user"]["id"]
+    root = f"/api/v1/admin/users/{user_id}"
+    note = client.post(
+        "/api/v1/notes",
+        headers=owner_headers,
+        json={"title": "Private title", "body": "Private note body"},
+    ).json()
+    session = client.post(
+        "/api/v1/note-search-sessions", headers=owner_headers, json={"title": "Private chat"}
+    ).json()
+    draft = client.post(
+        "/api/v1/note-drafts",
+        headers=owner_headers,
+        files={"file": ("private.png", PNG, "image/png")},
+    ).json()
+    assert client.get(root, headers=owner_headers).status_code == 403
+    assert client.get(root).status_code == 401
+    response = client.get(root, headers=admin_headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["stats"] == {
+        "notes": 1,
+        "drafts": 1,
+        "sessions": 1,
+        "messages": 0,
+        "attachment_bytes": len(PNG),
+    }
+    assert data["notes"][0]["id"] == note["id"]
+    assert "Private note body" not in response.text
+    assert "password" not in response.text
+    assert data["usage"]["available"] is False
+    for kind, resource in [("notes", note), ("sessions", session), ("drafts", draft)]:
+        path = f"{root}/content/{kind}/{resource['id']}"
+        assert client.get(path, headers=owner_headers).status_code == 403
+        result = client.get(path, headers=admin_headers)
+        assert result.status_code == 200
+        assert result.headers["cache-control"] == "no-store"
+        wrong_owner = path.replace(user_id, stranger["user"]["id"])
+        assert client.get(wrong_owner, headers=admin_headers).status_code == 404
+    content = client.get(f"{root}/content/notes/{note['id']}", headers=admin_headers)
+    assert content.json()["body"] == "Private note body"
+    events = client.get(root, headers=admin_headers).json()["events"]
+    view = next(item for item in events if item["action"] == "admin.content.view")
+    assert view["actor"] == admin["user"]["id"]
+    assert view["metadata"]["resource_id"] == note["id"]
+    assert view["metadata"]["resource_type"] == "notes"
+    other = client.get(
+        f"/api/v1/admin/users/{stranger['user']['id']}", headers=admin_headers
+    ).json()
+    assert other["stats"]["notes"] == 0
+    assert all(item["action"] != "admin.content.view" for item in other["events"])
+    assert (
+        client.get(
+            "/api/v1/admin/users/00000000-0000-0000-0000-000000000000", headers=admin_headers
+        ).status_code
+        == 404
+    )

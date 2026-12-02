@@ -32,9 +32,7 @@ def settings(tmp_path: Path) -> Settings:
     )
 
 
-def configuration_payload(
-    capability: str, *, failure: str | None = None
-) -> dict[str, object]:
+def configuration_payload(capability: str, *, failure: str | None = None) -> dict[str, object]:
     body: dict[str, object] = {
         "service_type": "json" if capability == "ocr" else "openai_compatible",
         "endpoint": f"https://{capability}.example.test/api",
@@ -67,6 +65,7 @@ def test_authenticated_capability_statuses_and_adapter_catalog_are_safe(tmp_path
         assert catalog.status_code == 200
         assert {item["service_type"] for item in catalog.json()["items"]} == {
             "json",
+            "cloudflare_ocr",
             "openai_compatible",
         }
         assert "api_key" not in catalog.text
@@ -87,6 +86,7 @@ def test_each_capability_can_be_tested_independently(tmp_path: Path) -> None:
             assert response.json()["status"] == "available"
             assert response.json()["test_kind"] == "deterministic"
             assert response.json().get("failure") is None
+
 
 @pytest.mark.parametrize(
     ("capability", "category"),

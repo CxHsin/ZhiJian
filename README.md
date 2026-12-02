@@ -30,11 +30,11 @@ Compose 使用 `pgvector/pgvector:pg16`，API/Worker 首次启动会自动执行
 
 1. 打开前端，确认 API 状态为“已就绪”，数据存储显示 PostgreSQL 16。
 2. 注册一个新账户；退出后使用同一账户登录，确认登录/退出路径可用。
-3. 在“配置向导”中分别配置 OCR、Embedding 和大模型：选择适配器，填写 endpoint、真实 API Key，以及服务要求的模型/Embedding 维度；逐项点击“测试连接”并保存。Embedding 的维度必须与测试返回的实际维度一致。
+3. 打开侧栏底部“设置”，切换到“模型”，分别配置 OCR、Embedding 和大模型。可选择服务预设，再按需修改服务地址和模型 ID。填入真实 API Key 及服务要求的向量维度，逐项测试连接并保存。Embedding 的维度必须与测试返回的实际维度一致。
 4. 在“新建正式笔记”中保存一条文字笔记。保存后可先看到语义索引“生成中”，Worker 完成后会变为“已就绪”；即使语义服务暂时不可用，正文保存和关键词检索也不能被阻断。
-5. 在“图片笔记草稿”中上传一张印刷体中文或英文图片。检查 OCR 草稿，修正标题和正文后点击“正式化”；OCR 原文、原图和确认后的正文会被保留。
+5. 在“笔记”顶部点击导入、拖入或粘贴图片，多张图片默认合并为一篇。在下方校阅正文、选择分类和标签后点击“保存笔记”；标题留空时从正文生成。OCR 未配置时可手工录入，上传的图片草稿会保留。
 6. 在“关键词检索”中搜索刚才正文里的独特词，确认结果包含标题、证据片段和匹配来源说明。
-7. 新建“笔记检索会话”，询问一个能由正式笔记证据支持的问题；答案应显示引用的笔记标题和证据片段。证据不足时应明确拒答。
+7. 点击左侧“新聊天”即可发消息；相关笔记作为回答依据，没有相关笔记时使用模型知识回答。历史会话位于同一侧栏，支持重命名和删除。
 
 可复现的浏览器层检查见 [`docs/development/browser-smoke.md`](docs/development/browser-smoke.md)。
 有 Playwright 的本机环境可运行 `node scripts/browser-smoke.mjs`；脚本默认验证无密钥的诚实降级路径，也支持 `WAYFINDER_REQUIRE_REAL_AI=1` 验证真实 OCR、Embedding 和引用问答。首次使用时可在 `frontend` 目录执行 `npm install --no-save playwright` 和 `npx playwright install chromium`，变量用法见 [`docs/development/browser-smoke.md`](docs/development/browser-smoke.md)。

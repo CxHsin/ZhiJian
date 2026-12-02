@@ -1,0 +1,98 @@
+[
+  {
+    "id": "O01",
+    "image": "ocr-01.png",
+    "reference": "事务通过原子性、一致性、隔离性和持久性组织数据库操作。提交成功后修改成为持久记录，回滚撤销尚未完成的修改。",
+    "condition": "清晰",
+    "language": "中文",
+    "prediction": null
+  },
+  {
+    "id": "O02",
+    "image": "ocr-02.png",
+    "reference": "数据库索引提供辅助访问路径，减少定位记录时需要扫描的数据。索引也增加写入和存储开销。",
+    "condition": "小字号",
+    "language": "中文",
+    "prediction": null
+  },
+  {
+    "id": "O03",
+    "image": "ocr-03.png",
+    "reference": "主键唯一标识表中的记录，不允许为空；外键引用关联记录，帮助维护实体之间的约束。",
+    "condition": "轻度模糊",
+    "language": "中文",
+    "prediction": null
+  },
+  {
+    "id": "O04",
+    "image": "ocr-04.png",
+    "reference": "A note is saved before semantic indexing. The worker checks the content version before writing vectors. Human review protects the original meaning.",
+    "condition": "清晰",
+    "language": "英文",
+    "prediction": null
+  },
+  {
+    "id": "O05",
+    "image": "ocr-05.png",
+    "reference": "A note is saved before semantic indexing. The worker checks the content version before writing vectors. Human review protects the original meaning.",
+    "condition": "小字号",
+    "language": "英文",
+    "prediction": null
+  },
+  {
+    "id": "O06",
+    "image": "ocr-06.png",
+    "reference": "A note is saved before semantic indexing. The worker checks the content version before writing vectors. Human review protects the original meaning.",
+    "condition": "轻度模糊",
+    "language": "英文",
+    "prediction": null
+  },
+  {
+    "id": "O07",
+    "image": "ocr-07.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "清晰",
+    "language": "混排",
+    "prediction": null
+  },
+  {
+    "id": "O08",
+    "image": "ocr-08.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "小字号",
+    "language": "混排",
+    "prediction": null
+  },
+  {
+    "id": "O09",
+    "image": "ocr-09.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "轻度模糊",
+    "language": "混排",
+    "prediction": null
+  },
+  {
+    "id": "O10",
+    "image": "ocr-10.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "清晰",
+    "language": "混排",
+    "prediction": null
+  },
+  {
+    "id": "O11",
+    "image": "ocr-11.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "小字号",
+    "language": "混排",
+    "prediction": null
+  },
+  {
+    "id": "O12",
+    "image": "ocr-12.png",
+    "reference": "OCR produces candidate text. 用户确认后生成正式笔记。Embedding unavailable: keyword search remains available. content_version = 3。",
+    "condition": "轻度模糊",
+    "language": "混排",
+    "prediction": null
+  }
+]

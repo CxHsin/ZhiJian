@@ -128,6 +128,8 @@ export type NoteSearchCitation = {
 };
 
 export type NoteSearchMessage = {
+  tool_events?: {tool: string; status: string; note_id?: string; title?: string}[];
+  attachments?: {draft_id: string; filename: string; text: string}[];
   id: string;
   role: "user" | "assistant";
   content: string | null;
@@ -400,6 +402,7 @@ export const askNoteSearchSession = (
   token: string,
   sessionId: string,
   question: string,
+  imageDraftIds: string[] = [],
 ): Promise<{
   session: NoteSearchSession;
   user_message: NoteSearchMessage;
@@ -409,7 +412,7 @@ export const askNoteSearchSession = (
   requestJson(`/note-search-sessions/${sessionId}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, image_draft_ids: imageDraftIds }),
   });
 
 export const createNote = (token: string, input: NoteInput): Promise<FormalNote> =>
@@ -599,3 +602,61 @@ export const deleteAIConfiguration = (
     method: "DELETE",
     headers: { Authorization: `Bearer ${token}` },
   });
+
+export const renameNoteSearchSession = (token: string, id: string, title: string): Promise<NoteSearchSession> => requestJson<NoteSearchSession>(`/note-search-sessions/${id}`, {method: "PATCH", headers: {Authorization: `Bearer ${token}`}, body: JSON.stringify({title})});
+export const deleteNoteSearchSession = (token: string, id: string): Promise<void> => requestJson<void>(`/note-search-sessions/${id}`, {method: "DELETE", headers: {Authorization: `Bearer ${token}`}});
+
+export type AdminContent = { title: string; body?: string; messages?: {role: string; content: string | null; created_at: string}[] };
+export type AdminAccountDetail = {
+  account: AdminAccount & {created_at: string | null; last_login_at: string | null};
+  stats: {notes: number; drafts: number; sessions: number; messages: number; attachment_bytes: number};
+  notes: {id: string; title: string; updated_at: string}[];
+  drafts: {id: string; title: string; filename: string; status: string; updated_at: string}[];
+  sessions: {id: string; title: string; updated_at: string}[];
+  configurations: {capability: string; service_type: string; model: string | null; has_api_key: boolean; status: string; last_test_at: string | null; failure_category: string | null}[];
+  usage: {available: boolean; reason: string};
+  events: {id: string; actor: string; time: string; action: string; outcome: string}[];
+};
+export const getAdminAccountDetail = (token: string, id: string): Promise<AdminAccountDetail> =>
+  requestJson(`/admin/users/${id}`, {headers: {Authorization: `Bearer ${token}`}});
+export const getAdminAccountContent = (token: string, id: string, kind: string, resourceId: string): Promise<AdminContent> =>
+  requestJson(`/admin/users/${id}/content/${kind}/${resourceId}`, {headers: {Authorization: `Bearer ${token}`}});
+
+export const importDocument = (token: string, file: File): Promise<{text: string; warnings: string[]}> => {
+  const form = new FormData();
+  form.append("file", file);
+  return requestFormData("/document-imports", form, token);
+};
+
+export async function streamNoteSearchSession(token: string, sessionId: string, question: string, imageDraftIds: string[], onEvent: (kind: string, data: any) => void): Promise<Awaited<ReturnType<typeof askNoteSearchSession>>> {
+  const response = await fetch(`${apiBase}/note-search-sessions/${sessionId}/stream`, {method: "POST", headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"}, body: JSON.stringify({question, image_draft_ids: imageDraftIds})});
+  if (!response.ok) throw new ApiError(`请求失败（${response.status}）`, response.status, await response.json().catch(() => null));
+  if (!response.body) throw new Error("浏览器未提供响应流");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: Awaited<ReturnType<typeof askNoteSearchSession>> | undefined;
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      buffer += decoder.decode(value, {stream: !done}).replace(/\r\n/g, "\n");
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+        const kind = frame.split("\n").find(line => line.startsWith("event:"))?.slice(6).trim();
+        const raw = frame.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+        if (!kind || !raw) continue;
+        const data = JSON.parse(raw);
+        if (kind === "error") throw new Error(data.message);
+        if (kind === "done") result = data;
+        else onEvent(kind, data);
+      }
+      if (done) break;
+    }
+  } finally { reader.releaseLock(); }
+  if (!result) throw new Error("连接中断，请重新打开会话查看结果");
+  return result;
+}
+
+export const getCurrentUser = (token: string): Promise<User> => requestJson("/auth/me", {headers: {Authorization: `Bearer ${token}`}});
+export const revokeLogin = (token: string): Promise<void> => requestJson("/auth/logout", {method: "POST", headers: {Authorization: `Bearer ${token}`}});

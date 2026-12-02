@@ -55,6 +55,8 @@ class AuthStore(Protocol):
 
     def set_status(self, user_id: UUID, status: AccountStatus) -> None: ...
 
+    def account_dates(self, user_id: UUID) -> dict[str, object]: ...
+
     def list_users(self) -> list[UserRecord]: ...
 
     def revoke_user_sessions(self, user_id: UUID) -> None: ...
@@ -309,6 +311,9 @@ class InMemoryAuthStore:
             self._users_by_id[user.id] = (user, password_hash)
             self._users_by_email[user.email] = (user, password_hash)
 
+    def account_dates(self, user_id: UUID) -> dict[str, object]:
+        return {"created_at": None, "last_login_at": None}
+
     def list_users(self) -> list[UserRecord]:
         with self._lock:
             return sorted(
@@ -454,12 +459,24 @@ class PostgresAuthStore:
                 if cursor.fetchone() is None:
                     raise AccountNotFound()
 
-    def list_users(self) -> list[UserRecord]:
+    def account_dates(self, user_id: UUID) -> dict[str, object]:
         with self._connect() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
-                    "SELECT id, email, role, status FROM app_users ORDER BY email, id"
+                    """SELECT created_at,
+                        (SELECT max(created_at) FROM app_sessions WHERE user_id = app_users.id)
+                        FROM app_users WHERE id = %s""",
+                    (user_id,),
                 )
+                row = cursor.fetchone()
+        if row is None:
+            raise AccountNotFound()
+        return {"created_at": row[0], "last_login_at": row[1]}
+
+    def list_users(self) -> list[UserRecord]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT id, email, role, status FROM app_users ORDER BY email, id")
                 rows = cursor.fetchall()
         return [self._user(row) for row in rows]
 

@@ -1,7 +1,13 @@
-import { FormEvent, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { AppearanceSettings, BrandMark, useAppearance } from "./AppearanceSettings";
 
 import {
   ApiError,
+  getCurrentUser,
+  revokeLogin,
+  renameNoteSearchSession,
+  deleteNoteSearchSession,
   createNote,
   createNoteSearchSession,
   createCategory,
@@ -11,32 +17,35 @@ import {
   deleteTag,
   deleteAIConfiguration,
   getNotes,
+  getNoteDrafts,
+  getNoteDraftImage,
+  type NoteDraft,
   getCategories,
   getTags,
-  getNoteDrafts,
   getNoteSearchSession,
   getNoteSearchSessions,
   getAICapabilities,
   getAIServiceAdapters,
   getAIConfigurations,
   getAdminAccounts,
+  getAdminAccountDetail,
+  getAdminAccountContent,
+  type AdminAccountDetail,
+  type AdminContent,
   getAdminObservability,
   getReady,
   getRuntime,
   getSemanticIndex,
   login,
-  getNoteDraftImage,
   register,
-  formalizeNoteDraft,
-  retryNoteDraftOCR,
   retrySemanticIndex,
   resetAdminLogin,
   setAdminAccountStatus,
-  askNoteSearchSession,
+  streamNoteSearchSession,
   saveAIConfiguration,
   testAIConfiguration,
-  updateNoteDraft,
   uploadNoteDraft,
+  importDocument,
   updateNote,
   updateCategory,
   updateTag,
@@ -52,7 +61,6 @@ import {
   type NoteInput,
   type NoteSearchMessage,
   type NoteSearchSession,
-  type NoteDraft,
   type OrganizationItem,
   type ReadyResponse,
   type RuntimeResponse,
@@ -77,7 +85,8 @@ type ConfigForm = {
   max_retries: string;
 };
 
-type WorkspaceSection = "notes" | "drafts" | "sessions" | "settings" | "admin";
+type WorkspaceSection = "notes" | "sessions" | "admin";
+type SettingsSection = "appearance" | "models";
 
 const navigationItems: Array<{
   id: WorkspaceSection;
@@ -85,24 +94,31 @@ const navigationItems: Array<{
   description: string;
   icon: string;
 }> = [
-  { id: "notes", label: "正式笔记", description: "记录和整理确认过的知识", icon: "N" },
-  { id: "drafts", label: "图片草稿", description: "校对 OCR 后再正式化", icon: "D" },
-  { id: "sessions", label: "检索会话", description: "只根据正式笔记问答", icon: "Q" },
-  { id: "settings", label: "AI 配置", description: "管理服务与运行状态", icon: "S" },
-  { id: "admin", label: "运行观测", description: "管理员运行控制台", icon: "A" },
+  { id: "notes", label: "笔记", description: "", icon: "notes" },
+  { id: "sessions", label: "新聊天", description: "", icon: "sessions" },
+  { id: "admin", label: "管理控制台", description: "", icon: "admin" },
 ];
 
 const sectionContent: Record<WorkspaceSection, { eyebrow: string; title: string; description: string }> = {
-  notes: { eyebrow: "知识库", title: "正式笔记", description: "把确认过的内容沉淀成随时可检索的知识。" },
-  drafts: { eyebrow: "输入整理", title: "图片草稿", description: "先保留原图，再校对 OCR 结果并正式化。" },
-  sessions: { eyebrow: "基于证据", title: "检索会话", description: "只根据你的正式笔记回答，依据不足时明确拒答。" },
-  settings: { eyebrow: "工作区设置", title: "AI 配置", description: "配置 OCR、语义检索和问答服务，查看当前运行状态。" },
-  admin: { eyebrow: "系统管理", title: "运行观测", description: "查看聚合运行指标和管理账户状态。" },
+  notes: { eyebrow: "知识库", title: "笔记", description: "文字记录与图片整理，都在这里。" },
+  sessions: { eyebrow: "基于证据", title: "对话", description: "直接聊天，或结合你的笔记回答。" },
+  admin: { eyebrow: "系统管理", title: "管理控制台", description: "查看聚合运行指标和管理账户状态。" },
 };
 
 function sectionFromHash(): WorkspaceSection {
   const section = window.location.hash.replace(/^#/, "") as WorkspaceSection;
   return navigationItems.some((item) => item.id === section) ? section : "notes";
+}
+
+function NavigationIcon({ name }: { name: string }) {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {name === "notes" ? <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>
+      : name === "sessions" ? <path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z" />
+      : name === "settings" ? <><path d="m9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3z" /><circle cx="12" cy="12" r="3" /></>
+      : name === "appearance" ? <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8m-4-4v4" /></>
+      : name === "models" ? <><rect x="5" y="5" width="14" height="14" rx="3" /><rect x="9" y="9" width="6" height="6" rx="1" /><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" /></>
+      : <><path d="M4 19V5M4 19h16M8 15v-4M13 15V7M18 15v-6" /></>}
+  </svg>;
 }
 
 function emptyCapabilityStatus(capability: Capability): AICapabilityStatus {
@@ -117,8 +133,34 @@ function emptyCapabilityStatus(capability: Capability): AICapabilityStatus {
 const capabilities: Array<{ id: Capability; label: string; hint: string }> = [
   { id: "ocr", label: "OCR", hint: "图片文字识别" },
   { id: "embedding", label: "Embedding", hint: "语义检索向量" },
-  { id: "llm", label: "大模型", hint: "基于笔记证据问答" },
+  { id: "llm", label: "大模型", hint: "聊天与笔记问答" },
 ];
+
+const modelCapabilities = [...capabilities].reverse();
+const cloudflareAccount = "YOUR_ACCOUNT_ID";
+const cloudflareBase = `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccount}/ai`;
+const moondreamModel = "@cf/moondream/moondream3.1-9B-A2B";
+
+type ServicePreset = Pick<ConfigForm, "service_type" | "endpoint" | "model" | "dimension"> & { label: string };
+const servicePresets: Record<Capability, ServicePreset[]> = {
+  llm: [
+    { label: "OpenAI · GPT-4o mini", service_type: "openai_compatible", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini", dimension: "" },
+    { label: "Cloudflare · GLM-4.7-Flash", service_type: "openai_compatible", endpoint: `${cloudflareBase}/v1`, model: "@cf/zai-org/glm-4.7-flash", dimension: "" },
+  ],
+  embedding: [
+    { label: "OpenAI · Text Embedding 3 Small", service_type: "openai_compatible", endpoint: "https://api.openai.com/v1", model: "text-embedding-3-small", dimension: "1536" },
+    { label: "Cloudflare · BGE-M3", service_type: "openai_compatible", endpoint: `${cloudflareBase}/v1`, model: "@cf/baai/bge-m3", dimension: "1024" },
+  ],
+  ocr: [
+    { label: "Cloudflare · Moondream OCR", service_type: "cloudflare_ocr", endpoint: `${cloudflareBase}/run`, model: moondreamModel, dimension: "" },
+    { label: "通用 JSON OCR", service_type: "json", endpoint: "", model: "", dimension: "" },
+  ],
+};
+
+function endpointOrigin(endpoint: string) {
+  try { return new URL(endpoint.trim()).origin; }
+  catch { return null; }
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && typeof error.body === "object" && error.body !== null) {
@@ -162,9 +204,18 @@ function ConfigCard({
   onSaved?: (config: AIConfiguration) => void;
 }) {
   const [form, setForm] = useState<ConfigForm>(() => formFromConfig(config, capability));
-  const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<"test" | "save" | "delete" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [presetLabel, setPresetLabel] = useState("");
   const [testResult, setTestResult] = useState<AIConnectionTestResult | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const busy = action !== null;
+  const isMoondream = form.service_type === "cloudflare_ocr";
+  const adapter = adapters.find(item => item.service_type === form.service_type);
+  const originChanged = config !== null && endpointOrigin(form.endpoint) !== endpointOrigin(config.endpoint);
+  const needsAccountId = form.endpoint.includes(`/accounts/${cloudflareAccount}/`);
+  const requiresKey = !config?.has_api_key || originChanged;
 
   const displayedStatus = config?.status ?? capabilityStatus.status;
   const displayedFailure = config?.failure_category ?? capabilityStatus.failure_category;
@@ -173,35 +224,63 @@ function ConfigCard({
   useEffect(() => setForm(formFromConfig(config, capability)), [config, capability]);
 
   const update = (field: keyof ConfigForm, value: string) => {
-    setForm((current) => ({ ...current, [field]: value }));
+    setForm((current) => ({
+      ...current,
+      [field]: value,
+      ...(field === "endpoint" && endpointOrigin(value) !== endpointOrigin(current.endpoint) ? { api_key: "" } : {}),
+      ...(field === "service_type" && value !== current.service_type && capability === "ocr"
+        ? { model: value === "cloudflare_ocr" ? moondreamModel : "" } : {}),
+    }));
     setTestResult(null);
+    setError(null);
+    setNotice(null);
+    if (field === "service_type" || field === "endpoint" || field === "model" || field === "dimension") setPresetLabel("");
+  };
+
+  const applyPreset = ({ label, service_type, endpoint, model, dimension }: ServicePreset) => {
+    setForm(current => ({ ...current, service_type, endpoint, model, dimension, api_key: "" }));
+    setPresetLabel(label);
+    setTestResult(null);
+    setError(null);
+    setNotice(null);
   };
 
   const inputFromForm = (): AIConfigurationInput => ({
     service_type: form.service_type,
-    endpoint: form.endpoint,
+    endpoint: form.endpoint.trim(),
     api_key: form.api_key.trim() || null,
-    model: form.model.trim() || null,
+    model: isMoondream ? moondreamModel : form.model.trim() || null,
     dimension: form.dimension.trim() ? Number(form.dimension) : null,
     timeout_seconds: Number(form.timeout_seconds),
     max_retries: Number(form.max_retries),
   });
 
+  const validate = () => {
+    if (needsAccountId) setError("请将地址中的 YOUR_ACCOUNT_ID 替换为你的 Cloudflare 账户 ID。");
+    else if (requiresKey && !form.api_key.trim()) setError("请输入此服务的 API Key。");
+    else if (capability !== "ocr" && !form.model.trim()) setError("请输入模型 ID。");
+    else return formRef.current?.reportValidity() ?? false;
+    return false;
+  };
+
   const testConnection = async () => {
-    setBusy(true);
+    if (!validate()) return;
+    setAction("test");
     setError(null);
+    setNotice(null);
     try {
       setTestResult(await testAIConfiguration(token, capability, inputFromForm()));
     } catch (testError) {
       setError(errorMessage(testError));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    setBusy(true);
+    if (!validate()) return;
+    setAction("save");
     setError(null);
     const input: AIConfigurationInput = inputFromForm();
     if (testResult?.status === "unavailable" && testResult.failure) {
@@ -215,25 +294,29 @@ function ConfigCard({
       const saved = await saveAIConfiguration(token, capability, input);
       onChanged(saved);
       onSaved?.(saved);
+      setNotice("配置已保存");
       setTestResult(null);
     } catch (submissionError) {
       setError(errorMessage(submissionError));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   };
 
   const remove = async () => {
     if (!window.confirm(`确定删除 ${label} 配置吗？加密密钥删除后不可恢复。`)) return;
-    setBusy(true);
+    setAction("delete");
     setError(null);
     try {
       await deleteAIConfiguration(token, capability);
       onChanged(null);
+      setPresetLabel("");
+      setTestResult(null);
+      setNotice("配置已删除");
     } catch (deletionError) {
       setError(errorMessage(deletionError));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   };
 
@@ -248,78 +331,237 @@ function ConfigCard({
             {displayedStatus === "available" ? "可用" : displayedStatus === "unavailable" ? "不可用" : "未配置"}
           </span>
       </div>
-      <form onSubmit={submit}>
-        <label>
-           适配器
-           <select value={form.service_type} onChange={(event) => update("service_type", event.target.value)} required>
-             {Array.from(new Set([
-               ...adapters.filter((adapter) => adapter.capabilities.includes(capability)).map((adapter) => adapter.service_type),
-               form.service_type,
-             ])).map((serviceType) => (
-               <option key={serviceType} value={serviceType}>{serviceType}</option>
-             ))}
-           </select>
-         </label>
-         <label>
-           Endpoint <span className="muted">支持兼容自定义地址</span>
-          <input type="url" value={form.endpoint} onChange={(event) => update("endpoint", event.target.value)} required />
-        </label>
-        <label>
-          API Key <span className="muted">{config?.api_key_masked ?? "仅在此处输入，不会回显"}</span>
-          <input
-            type="password"
-            value={form.api_key}
-            onChange={(event) => update("api_key", event.target.value)}
-            placeholder={config ? "留空以保留现有密钥" : "输入 API Key"}
-            autoComplete="new-password"
-            required={!config}
-          />
-        </label>
-        <div className="field-grid">
+      <form ref={formRef} onSubmit={submit}>
+        <fieldset disabled={busy} className="model-fields">
           <label>
-            模型
-            <input value={form.model} onChange={(event) => update("model", event.target.value)} required={capability !== "ocr"} />
+            服务预设
+            <select value={presetLabel} onChange={event => {
+              const preset = servicePresets[capability].find(item => item.label === event.target.value);
+              if (preset) applyPreset(preset);
+            }}>
+              <option value="" disabled>选择预设（可选）</option>
+              {servicePresets[capability].map(preset => <option key={preset.label} value={preset.label}>{preset.label}</option>)}
+            </select>
           </label>
-          {capability === "embedding" && (
+          <label>
+            适配器
+            <select value={form.service_type} onChange={(event) => update("service_type", event.target.value)} required>
+              {Array.from(new Set([
+                ...adapters.filter((adapter) => adapter.capabilities.includes(capability)).map((adapter) => adapter.service_type),
+                form.service_type,
+              ])).map((serviceType) => (
+                <option key={serviceType} value={serviceType}>{adapters.find(adapter => adapter.service_type === serviceType)?.label ?? serviceType}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            服务地址 <span className="muted">{needsAccountId ? "请替换地址中的 YOUR_ACCOUNT_ID" : "可填写兼容服务的自定义地址"}</span>
+            <input type="url" value={form.endpoint} placeholder={adapter?.endpoint_hint} onChange={(event) => update("endpoint", event.target.value)} required />
+          </label>
+          <label>
+            API Key <span className="muted">{originChanged ? "服务地址已更改，请重新填写" : config?.api_key_masked}</span>
+            <input
+              type="password"
+              value={form.api_key}
+              onChange={(event) => update("api_key", event.target.value)}
+              placeholder={requiresKey ? "输入 API Key" : "留空以保留现有密钥"}
+              autoComplete="new-password"
+              required={requiresKey}
+            />
+          </label>
+          <div className={capability === "embedding" ? "field-grid" : undefined}>
             <label>
-              向量维度
-              <input type="number" min="1" value={form.dimension} onChange={(event) => update("dimension", event.target.value)} required />
+              模型 ID
+              <input value={isMoondream ? moondreamModel : form.model} onChange={(event) => update("model", event.target.value)} placeholder={capability === "ocr" ? "可选" : "输入服务提供的模型 ID"} readOnly={isMoondream} required={capability !== "ocr"} />
             </label>
-          )}
-        </div>
-        <div className="field-grid">
-          <label>
-            超时（秒）
-            <input type="number" min="0.1" max="60" step="0.1" value={form.timeout_seconds} onChange={(event) => update("timeout_seconds", event.target.value)} required />
-          </label>
-          <label>
-            最大重试
-            <input type="number" min="0" max="3" value={form.max_retries} onChange={(event) => update("max_retries", event.target.value)} required />
-          </label>
-        </div>
+            {capability === "embedding" && (
+              <label>
+                向量维度
+                <input type="number" min="1" value={form.dimension} onChange={(event) => update("dimension", event.target.value)} required />
+              </label>
+            )}
+          </div>
+          <details className="model-advanced" onInvalid={event => { event.currentTarget.open = true; }}>
+            <summary>高级设置</summary>
+            <div className="field-grid">
+              <label>
+                超时（秒）
+                <input type="number" min="0.1" max="60" step="0.1" value={form.timeout_seconds} onChange={(event) => update("timeout_seconds", event.target.value)} required />
+              </label>
+              <label>
+                最大重试
+                <input type="number" min="0" max="3" value={form.max_retries} onChange={(event) => update("max_retries", event.target.value)} required />
+              </label>
+            </div>
+          </details>
+        </fieldset>
         {testResult && (
-          <div className={testResult.status === "available" ? "test-result success" : "test-result failure"}>
+          <div role="status" className={testResult.status === "available" ? "test-result success" : "test-result failure"}>
             <strong>{testResult.status === "available" ? "连接测试成功" : "连接测试失败"}</strong>
             {testResult.failure && <p>{testResult.failure.category}：{testResult.failure.recovery_direction}</p>}
             {testResult.test_kind === "deterministic" && <p className="muted">当前为离线测试模式，结果仅用于验证流程。</p>}
           </div>
         )}
-        {displayedStatus !== "available" && displayedRecovery && !testResult && (
+        {displayedStatus === "unavailable" && displayedRecovery && !testResult && (
           <p className="form-error">{displayedFailure}：{displayedRecovery}</p>
         )}
-        {error && <p className="form-error">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {notice && <p className="form-success" role="status">{notice}</p>}
         <div className="actions">
-          <button type="button" className="secondary" disabled={busy} onClick={testConnection}>{busy ? "测试中…" : "测试连接"}</button>
-          <button type="submit" disabled={busy}>{busy ? "保存中…" : testResult?.status === "unavailable" ? "保存为不可用" : "保存配置"}</button>
-          {config && <button type="button" className="secondary danger" disabled={busy} onClick={remove}>删除配置</button>}
+          <button type="button" className="secondary" disabled={busy} onClick={testConnection}>{action === "test" ? "测试中…" : "测试连接"}</button>
+          <button type="submit" disabled={busy}>{action === "save" ? "保存中…" : testResult?.status === "unavailable" ? "保存为不可用" : "保存配置"}</button>
+          {config && <button type="button" className="secondary danger" disabled={busy} onClick={remove}>{action === "delete" ? "删除中…" : "删除配置"}</button>}
         </div>
       </form>
     </article>
   );
 }
 
+function SettingsDialog({ section, onSectionChange, onClose, children, modelContent }: {
+  section: SettingsSection;
+  onSectionChange: (section: SettingsSection) => void;
+  onClose: () => void;
+  children: React.ReactNode;
+  modelContent: React.ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const close = () => {
+    dialog.current?.close();
+    onClose();
+  };
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    closeButton.current?.focus();
+    return () => element?.close();
+  }, []);
+
+  useEffect(() => { if (scrollArea.current) scrollArea.current.scrollTop = 0; }, [section]);
+
+  return (
+    <dialog ref={dialog} className="settings-dialog" aria-labelledby="settings-title" onCancel={event => {
+      event.preventDefault();
+      close();
+    }}>
+      <div className="settings-layout">
+        <header className="settings-sidebar">
+          <h1 id="settings-title">设置</h1>
+          <nav aria-label="设置分类">
+            {([{ id: "appearance", label: "外观" }, { id: "models", label: "模型" }] as const).map(({ id, label }) => (
+              <button key={id} type="button" aria-pressed={section === id} onClick={() => onSectionChange(id)}>
+                <NavigationIcon name={id} />{label}
+              </button>
+            ))}
+          </nav>
+        </header>
+        <div className="settings-content">
+          <div className="settings-content-heading"><h2>{section === "appearance" ? "外观" : "模型"}</h2></div>
+          <div ref={scrollArea} className="settings-scroll">
+            <div hidden={section !== "appearance"}>{children}</div>
+            <div hidden={section !== "models"}>{modelContent}</div>
+          </div>
+        </div>
+        <button ref={closeButton} type="button" className="settings-close" aria-label="关闭设置" onClick={close}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+function ChatMessageBody({ text }: { text: string }) {
+  const blocks = text.split(/^```[^\r\n`]*\r?\n([\s\S]*?)^```[ \t]*\r?(?:\n|$)/gm);
+  return <>{blocks.map((block, index) => index % 2 === 1
+    ? <pre key={index}><code>{block}</code></pre>
+    : block && <p key={index}>{block}</p>)}</>;
+}
+
+function AdminAccountDrawer({token, accountId, onClose}: {token: string; accountId: string; onClose: () => void}) {
+  const [detail, setDetail] = useState<AdminAccountDetail | null>(null);
+  const [content, setContent] = useState<AdminContent | null>(null);
+  const [tab, setTab] = useState<"notes" | "drafts" | "sessions" | "ai" | "events">("notes");
+  const [error, setError] = useState<string | null>(null);
+  const [loadingContent, setLoadingContent] = useState(false);
+  const requestId = useRef(0);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus();
+    return () => { document.body.style.overflow = previousOverflow; previousFocus?.focus(); };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    getAdminAccountDetail(token, accountId).then(value => {if (active) setDetail(value);})
+      .catch(e => {if (active) setError(errorMessage(e));});
+    return () => {active = false; requestId.current++;};
+  }, [token, accountId]);
+  const date = (value: string | null) => value ? new Date(value).toLocaleString("zh-CN") : "暂无记录";
+  const showContent = async (kind: string, id: string) => {
+    const current = ++requestId.current;
+    setLoadingContent(true); setError(null); setContent(null);
+    try {
+      const value = await getAdminAccountContent(token, accountId, kind, id);
+      if (current === requestId.current) {
+        setContent(value);
+        const refreshed = await getAdminAccountDetail(token, accountId);
+        if (current === requestId.current) setDetail(refreshed);
+      }
+    } catch(e) {if (current === requestId.current) setError(errorMessage(e));}
+    finally {if (current === requestId.current) setLoadingContent(false);}
+  };
+  const actions: Record<string, string> = {
+    "auth.login": "登录", "auth.logout": "退出登录", "admin.account.view": "管理员查看账号",
+    "admin.content.view": "管理员查看内容", "admin.account.enable": "启用账号",
+    "admin.account.disable": "禁用账号", "admin.session.reset": "强制重新登录",
+    "ai.configuration.update": "更新 AI 配置", "ai.configuration.test": "测试 AI 配置",
+    "ai.configuration.delete": "删除 AI 配置",
+  };
+  return createPortal(<div className="admin-drawer-backdrop" onClick={onClose}>
+    <aside className="admin-drawer" role="dialog" aria-modal="true" aria-labelledby="account-detail-title" onClick={event => event.stopPropagation()}
+      onKeyDown={event => {
+        if (event.key === "Escape") onClose();
+        if (event.key === "Tab") {
+          const elements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input, [tabindex="0"]'));
+          const first = elements[0], last = elements[elements.length - 1];
+          if (event.shiftKey && document.activeElement === first) {event.preventDefault(); last?.focus();}
+          else if (!event.shiftKey && document.activeElement === last) {event.preventDefault(); first?.focus();}
+        }
+      }}>
+      <header className="notes-heading"><h2 id="account-detail-title">账号详情</h2><button ref={closeRef} className="secondary compact" onClick={onClose} aria-label="关闭账号详情">关闭</button></header>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {!detail && !error && <p className="muted">正在加载账号数据…</p>}
+      {detail && <>
+        <h3 className="admin-account-email">{detail.account.email}</h3>
+        <dl className="admin-account-meta">
+          <dt>账号 ID</dt><dd>{detail.account.id}</dd><dt>角色 / 状态</dt><dd>{detail.account.role} / {detail.account.status}</dd>
+          <dt>注册时间</dt><dd>{date(detail.account.created_at)}</dd><dt>最近登录</dt><dd>{date(detail.account.last_login_at)}</dd>
+        </dl>
+        <div className="admin-detail-stats">{[["笔记", detail.stats.notes], ["待整理草稿", detail.stats.drafts], ["会话", detail.stats.sessions], ["消息", detail.stats.messages], ["附件", (detail.stats.attachment_bytes / 1024 / 1024).toFixed(2) + " MB"]].map(([label, value]) => <div key={label}><strong>{value}</strong><span className="muted">{label}</span></div>)}</div>
+        <nav className="admin-detail-tabs" aria-label="账号数据分类">
+          {([["notes", "笔记"], ["drafts", "图片草稿"], ["sessions", "聊天"], ["ai", "AI 配置"], ["events", "操作记录"]] as const).map(([key, label]) => <button key={key} className={tab === key ? "secondary active" : "secondary"} aria-pressed={tab === key} onClick={() => {requestId.current++; setTab(key); setContent(null); setLoadingContent(false); setError(null);}}>{label}</button>)}
+        </nav>
+        {(tab === "notes" || tab === "drafts" || tab === "sessions") && <>
+          <p className="muted">点击记录查看内容，查看行为会写入管理记录。</p>
+          {detail[tab].length === 0 && <p className="muted">暂无记录</p>}
+          <div className="admin-resource-list">{detail[tab].map(item => <button className="secondary admin-resource" key={item.id} onClick={() => void showContent(tab, item.id)}><strong>{item.title || "未命名"}</strong><span className="muted">{date(item.updated_at)}</span></button>)}</div>
+        </>}
+        {loadingContent && <p className="muted">正在加载内容…</p>}
+        {content && <article className="admin-content"><h3>{content.title}</h3>{content.body !== undefined && <div className="admin-content-text">{content.body || "暂无正文"}</div>}{content.messages?.map((message, index) => <div className="admin-message" key={index}><span className="muted">{message.role === "user" ? "用户" : "助手"} · {date(message.created_at)}</span><div className="admin-content-text">{message.content || "无文本内容"}</div></div>)}</article>}
+        {tab === "ai" && <><p className="muted">{detail.usage.reason}</p>{detail.configurations.length === 0 && <p className="muted">尚未配置 AI 服务</p>}{detail.configurations.map(config => <article className="admin-content" key={config.capability}><strong>{config.capability.toUpperCase()} · {config.status}</strong><p>{config.model || config.service_type}</p><p className="muted">{config.has_api_key ? "密钥已配置" : "密钥未配置或需重新填写"} · 最近测试：{date(config.last_test_at)}</p>{config.failure_category && <p className="form-error">{config.failure_category}</p>}</article>)}</>}
+        {tab === "events" && <><p className="muted">最近 100 条与本账号相关的操作</p>{detail.events.length === 0 && <p className="muted">暂无记录</p>}{detail.events.map(event => <div className="admin-event" key={event.id}><strong>{actions[event.action] || event.action} · {event.outcome === "success" ? "成功" : "失败"}</strong><span className="muted">{date(event.time)}</span><span className="muted">操作人：{event.actor === accountId ? "本账号" : event.actor}</span></div>)}</>}
+      </>}
+    </aside>
+  </div>, document.body);
+}
+
 function AdminPanel({ token }: { token: string }) {
   const [accounts, setAccounts] = useState<AdminAccount[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [observability, setObservability] = useState<AdminObservability | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -327,12 +569,16 @@ function AdminPanel({ token }: { token: string }) {
   const refresh = async () => {
     setError(null);
     try {
-      const [accountResult, observationResult] = await Promise.all([
+      const [accountResult, observationResult] = await Promise.allSettled([
         getAdminAccounts(token),
         getAdminObservability(token),
       ]);
-      setAccounts(accountResult.items);
-      setObservability(observationResult);
+      const errors: string[] = [];
+      if (accountResult.status === "fulfilled") setAccounts(accountResult.value.items);
+      else errors.push("账户加载失败：" + errorMessage(accountResult.reason));
+      if (observationResult.status === "fulfilled") setObservability(observationResult.value);
+      else errors.push("运行数据加载失败：" + errorMessage(observationResult.reason));
+      if (errors.length) setError(errors.join("；"));
     } catch (loadError) {
       setError(errorMessage(loadError));
     }
@@ -366,12 +612,13 @@ function AdminPanel({ token }: { token: string }) {
   };
 
   return (
-    <section className="panel admin-panel" aria-label="管理员运行观测">
+    <section className="panel admin-panel" aria-label="管理员控制台">
+      {selectedAccountId && <AdminAccountDrawer key={selectedAccountId} token={token} accountId={selectedAccountId} onClose={() => setSelectedAccountId(null)} />}
       <div className="notes-heading">
         <div>
           <span className="label">管理员控制台</span>
-          <h2>账户与脱敏运行观测</h2>
-          <p>这里只显示账户状态、服务可用性和聚合指标，不提供任何用户内容或 API Key。</p>
+          <h2>账户与运行管理</h2>
+          <p>点击账号查看数据与操作记录。AI 密钥不会显示。</p>
         </div>
         <button className="secondary" onClick={() => void refresh()}>刷新</button>
       </div>
@@ -400,7 +647,7 @@ function AdminPanel({ token }: { token: string }) {
         <div className="admin-account-list">
           {accounts.map((account) => (
             <div className="admin-account-row" key={account.id}>
-              <div><strong>{account.email}</strong><span className="muted">{account.role} · {account.status}</span></div>
+              <div><button className="admin-account-link" onClick={() => setSelectedAccountId(account.id)}>{account.email}</button><span className="muted">{account.role} · {account.status}</span></div>
               <div className="organization-item-actions">
                 <button className="compact" disabled={busyId === account.id} onClick={() => void updateStatus(account, account.status === "active" ? "disable" : "enable")}>{account.status === "active" ? "禁用" : "启用"}</button>
                 <button className="compact" disabled={busyId === account.id} onClick={() => void resetLogin(account)}>重置登录</button>
@@ -413,229 +660,48 @@ function AdminPanel({ token }: { token: string }) {
   );
 }
 
-function ImageDraftPanel({ token, onFormalized }: { token: string; onFormalized: () => void }) {
-  const [drafts, setDrafts] = useState<NoteDraft[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [fileInputKey, setFileInputKey] = useState(0);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-
-  const selected = drafts.find((draft) => draft.id === selectedId) ?? null;
-
+function DraftImagePreview({token, draftId}: {token: string; draftId: string}) {
+  const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    getNoteDrafts(token)
-      .then((response) => {
-        if (!active) return;
-        setDrafts(response.items);
-        if (response.items.length > 0) setSelectedId(response.items[0].id);
-      })
-      .catch((loadError) => {
-        if (active) setError(errorMessage(loadError));
-      });
-    return () => {
-      active = false;
-    };
-  }, [token]);
-
-  useEffect(() => {
-    if (!selected) return;
-    setTitle(selected.title);
-    setBody(selected.review_body);
-    setMessage(null);
-    setError(null);
-  }, [selected]);
-
-  useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
-    if (!selected) {
-      setImageUrl(null);
-      return;
-    }
-    getNoteDraftImage(token, selected.id)
-      .then((url) => {
-        createdUrl = url;
-        if (active) setImageUrl(url);
-        else URL.revokeObjectURL(url);
-      })
-      .catch(() => {
-        if (active) setImageUrl(null);
-      });
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [token, selected]);
-
-  const replaceDraft = (draft: NoteDraft) => {
-    setDrafts((current) => [draft, ...current.filter((item) => item.id !== draft.id)]);
-    setSelectedId(draft.id);
-  };
-
-  const upload = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!file) {
-      setError("请选择一张 PNG、JPEG、WebP 或 GIF 图片");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      replaceDraft(await uploadNoteDraft(token, file));
-      setFile(null);
-      setFileInputKey((key) => key + 1);
-      setMessage("图片已保存为私有草稿，请检查 OCR 结果");
-    } catch (uploadError) {
-      setError(errorMessage(uploadError));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveDraft = async () => {
-    if (!selected) return;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      replaceDraft(await updateNoteDraft(token, selected.id, { title, body }));
-      setMessage("草稿校对内容已保存");
-    } catch (saveError) {
-      setError(errorMessage(saveError));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const retryOCR = async () => {
-    if (!selected) return;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      replaceDraft(await retryNoteDraftOCR(token, selected.id));
-      setMessage("已取得新的临时 OCR 结果；已保存的校对正文不会被覆盖");
-    } catch (retryError) {
-      setError(errorMessage(retryError));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const formalize = async () => {
-    if (!selected) return;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const note = await formalizeNoteDraft(token, selected.id, { title, body });
-      replaceDraft({ ...selected, title, review_body: body, status: "formalized", formal_note_id: note.id });
-      setMessage("已正式化为正式笔记");
-      onFormalized();
-    } catch (formalizeError) {
-      setError(errorMessage(formalizeError));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section className="panel notes-panel" aria-label="图片笔记草稿">
-      <div className="notes-heading">
-        <div>
-          <span className="label">图片笔记草稿</span>
-          <h2>先 OCR，再由你确认</h2>
-          <p>图片和待校对文字只属于当前账户；显式正式化后才会进入正式笔记。</p>
-        </div>
-        <form className="draft-upload" onSubmit={upload}>
-          <input
-            key={fileInputKey}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-          />
-          <button type="submit" disabled={busy}>{busy ? "处理中…" : "上传图片"}</button>
-        </form>
-      </div>
-      <div className="notes-layout">
-        <aside className="note-list" aria-label="图片笔记草稿列表">
-          <span className="label">我的草稿（{drafts.filter((draft) => draft.status === "draft").length}）</span>
-          {drafts.length === 0 ? (
-            <p className="muted empty-note-list">还没有图片草稿。</p>
-          ) : drafts.map((draft) => (
-            <button
-              type="button"
-              className={`note-list-item${selectedId === draft.id ? " selected" : ""}`}
-              key={draft.id}
-              onClick={() => setSelectedId(draft.id)}
-            >
-              <strong>{draft.title}</strong>
-              <span>{draft.status === "draft" ? "待校对" : "已正式化"}</span>
-            </button>
-          ))}
-        </aside>
-        <div className="note-editor">
-          {selected ? (
-            <>
-              <div className="note-editor-heading">
-                <div>
-                  <span className="label">{selected.status === "draft" ? "校对草稿" : "已正式化"}</span>
-                  <h3>{selected.image.filename}</h3>
-                </div>
-                <span className="muted">{selected.image.content_type} · {selected.image.size} bytes</span>
-              </div>
-              <div className="draft-workspace">
-                <div className="draft-preview">
-                  <span className="field-label">原始图片</span>
-                  {imageUrl ? <img className="draft-image" src={imageUrl} alt={`原图：${selected.image.filename}`} /> : <div className="draft-image-placeholder">正在加载原图…</div>}
-                  {selected.ocr?.status === "success" ? (
-                    <p className="draft-ocr-status">OCR 已完成{selected.ocr.blocks ? "，包含文字块位置" : "，未提供文字块位置"}</p>
-                  ) : selected.ocr?.status === "failed" ? (
-                    <div className="test-result failure">
-                      <strong>OCR 暂时失败</strong>
-                      <p>{selected.ocr.failure?.category}：{selected.ocr.failure?.recovery_direction}</p>
-                      <p>可以手工录入正文，原图和草稿仍会保留。</p>
-                    </div>
-                  ) : null}
-                </div>
-                <div className="draft-form">
-                  <label>
-                    标题
-                    <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={selected.status === "formalized"} />
-                  </label>
-                  <label>
-                    待校对正文
-                    <textarea value={body} onChange={(event) => setBody(event.target.value)} maxLength={100000} rows={10} disabled={selected.status === "formalized"} />
-                  </label>
-                  {message && <p className="form-success">{message}</p>}
-                  {error && <p className="form-error">{error}</p>}
-                  {selected.status === "draft" && (
-                    <div className="actions">
-                      <button type="button" onClick={saveDraft} disabled={busy}>保存校对</button>
-                      <button type="button" className="secondary" onClick={retryOCR} disabled={busy}>重新 OCR</button>
-                      <button type="button" className="secondary" onClick={formalize} disabled={busy || !title.trim() || !body.trim()}>正式化</button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          ) : (
-            <p className="muted">上传图片后，在这里检查 OCR 或手工录入正文。</p>
-          )}
-        </div>
-      </div>
-    </section>
-  );
+    let objectUrl: string | null = null;
+    getNoteDraftImage(token, draftId).then(value => {
+      objectUrl = value;
+      if (active) setUrl(value); else URL.revokeObjectURL(value);
+    }).catch(() => {});
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [token, draftId]);
+  return url ? <details className="import-preview"><summary>查看原图</summary><img src={url} alt="导入的笔记原图" /></details> : null;
 }
 
-function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }) {
+function NotesPanel({ token, refreshKey, newNoteRequest }: { token: string; refreshKey: number; newNoteRequest: number }) {
+  const [draggingNoteImage, setDraggingNoteImage] = useState(false);
+  const [pendingDrafts, setPendingDrafts] = useState<NoteDraft[]>([]);
+  useEffect(() => { getNoteDrafts(token).then(response => setPendingDrafts(response.items.filter(item => item.status === "draft"))).catch(e => setError(errorMessage(e))); }, [token]);
+  const [importedImages, setImportedImages] = useState<{id: string; name: string; text: string; document?: boolean}[]>([]);
+  const importImages = async (files: File[]) => {
+    if (!files.length) return;
+    setBusy(true); setError(null); setMobileEditorOpen(true);
+    try {
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) {
+          try {
+            const result = await importDocument(token, file);
+            setImportedImages(current => [...current, {id: crypto.randomUUID(), name: file.name, text: result.text, document: true}]);
+            setBody(current => [current, result.text].filter(Boolean).join("\n\n"));
+            if (result.warnings.length) setMessage(result.warnings.join("\n"));
+          } catch (e) { setError(errorMessage(e)); }
+          continue;
+        }
+        const draft = await uploadNoteDraft(token, file);
+        setPendingDrafts(current => [...current, draft]);
+        const text = draft.review_body || draft.ocr?.text || "";
+        setImportedImages(current => [...current, {id: draft.id, name: file.name, text}]);
+        if (text) setBody(current => [current, text].filter(Boolean).join("\n\n"));
+        else setError("图片已保留，但文字识别未完成。可以手工录入正文后保存。");
+      }
+    } catch(e) { setError(errorMessage(e)); } finally { setBusy(false); }
+  };
   const [notes, setNotes] = useState<FormalNote[]>([]);
   const [categories, setCategories] = useState<OrganizationItem[]>([]);
   const [tags, setTags] = useState<OrganizationItem[]>([]);
@@ -721,6 +787,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
 
   const clearEditor = () => {
     setEditingId(null);
+    setImportedImages([]);
     setMobileEditorOpen(true);
     setTitle("");
     setBody("");
@@ -730,6 +797,10 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setMessage(null);
     setError(null);
   };
+
+  useEffect(() => {
+    if (newNoteRequest > 0) clearEditor();
+  }, [newNoteRequest]);
 
   const submitSearch = (event: FormEvent) => {
     event.preventDefault();
@@ -760,7 +831,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
     setError(null);
     setMessage(null);
     const input: NoteInput = {
-      title,
+      title: title.trim() || body.trim().split("\n")[0].slice(0, 60),
       body,
       category_id: categoryId || null,
       tag_ids: tagIds,
@@ -934,7 +1005,14 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   };
 
   return (
-    <section className="panel notes-panel" aria-label="正式笔记">
+    <section className="panel notes-panel" aria-label="正式笔记" onPaste={e => { const files = Array.from(e.clipboardData.files); if (files.length && !busy) { e.preventDefault(); void importImages(files); } }}>
+      <div className={`note-import${draggingNoteImage ? " dragging" : ""}`} onDragOver={e => { e.preventDefault(); setDraggingNoteImage(true); }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDraggingNoteImage(false); }} onDrop={e => { e.preventDefault(); setDraggingNoteImage(false); if (!busy) void importImages(Array.from(e.dataTransfer.files)); }} onPaste={e => { const files = Array.from(e.clipboardData.files); if(files.length && !busy) { e.preventDefault(); e.stopPropagation(); void importImages(files); } }}>
+        <label className="import-trigger">{busy ? "正在导入并提取文字…" : draggingNoteImage ? "松开文件，开始导入" : "点击导入文件或图片，也可拖入文件、粘贴图片"}<input type="file" accept="image/*,.pdf,.docx,.pptx,.txt,.md" multiple disabled={busy} onChange={e => { void importImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} /></label>
+        <p className="muted">支持图片、PDF、Word（DOCX）、PPTX、TXT 和 Markdown。多个文件按顺序合并，提取后可校对编辑。</p>
+        {pendingDrafts.length > 0 && <details><summary>继续校阅已导入图片（{pendingDrafts.length}）</summary>{pendingDrafts.map(draft => <button type="button" className="secondary" key={draft.id} disabled={busy || importedImages.some(image => image.id === draft.id)} onClick={() => { const text = draft.review_body || draft.ocr?.text || ""; setImportedImages(current => [...current, {id: draft.id, name: draft.image.filename, text}]); setBody(current => [current, text].filter(Boolean).join("\n\n")); setMobileEditorOpen(true); }}>{draft.image.filename}</button>)}</details>}
+        {importedImages.map((image, index) => <div className="imported-image" key={image.id}><span>{index + 1}. {image.name}</span>{!image.document && <DraftImagePreview token={token} draftId={image.id} />}<button type="button" disabled={busy || index === 0} onClick={() => { const next = [...importedImages]; [next[index-1], next[index]] = [next[index], next[index-1]]; setImportedImages(next); if(body === importedImages.map(i => i.text).filter(Boolean).join("\n\n")) setBody(next.map(i => i.text).filter(Boolean).join("\n\n")); }}>上移</button><button type="button" disabled={busy} onClick={() => { const next = importedImages.filter(i => i.id !== image.id); setImportedImages(next); if(body === importedImages.map(i => i.text).filter(Boolean).join("\n\n")) setBody(next.map(i => i.text).filter(Boolean).join("\n\n")); }}>移除</button></div>)}
+      </div>
+
       <div className="notes-heading">
         <div>
           <span className="label">正式笔记</span>
@@ -1032,6 +1110,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder="只检索正式笔记正文"
             />
+            <details className="note-filters"><summary>筛选{filterCategoryId || filterTagIds.length > 0 ? ` · 已选 ${Number(Boolean(filterCategoryId)) + filterTagIds.length} 项` : ""}</summary>
             <label>
               分类筛选
               <select value={filterCategoryId} onChange={(event) => setFilterCategoryId(event.target.value)}>
@@ -1052,6 +1131,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
                 </label>
               ))}
             </div>
+            </details>
             <div className="actions note-search-actions">
               <button type="submit">检索</button>
               <button type="button" className="secondary" onClick={clearSearch}>清除筛选</button>
@@ -1115,8 +1195,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               maxLength={200}
-              placeholder="例如：项目复盘要点"
-              required
+              placeholder="留空时从正文生成标题"
             />
           </label>
           <label>
@@ -1157,7 +1236,7 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
           {message && <p className="form-success">{message}</p>}
           {error && <p className="form-error">{error}</p>}
           <div className="actions">
-            <button type="submit" disabled={busy}>{busy ? "保存中…" : "保存正式笔记"}</button>
+            <button type="submit" disabled={busy}>{busy ? "保存中…" : "保存笔记"}</button>
             {editingId && <button type="button" className="secondary" onClick={clearEditor} disabled={busy}>取消编辑</button>}
           </div>
         </form>
@@ -1166,31 +1245,39 @@ function NotesPanel({ token, refreshKey }: { token: string; refreshKey: number }
   );
 }
 
-function NoteSearchSessionPanel({ token, refreshKey }: { token: string; refreshKey: number }) {
+function NoteSearchSessionPanel({ token, refreshKey, onOpen }: { token: string; refreshKey: number; onOpen: () => void }) {
+  const chatImageInput = useRef<HTMLInputElement>(null);
+  const [chatImages, setChatImages] = useState<NoteDraft[]>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [draggingImages, setDraggingImages] = useState(false);
+  const addChatImages = async (files: File[]) => {
+    if (!files.length || busy || uploadingImage) return;
+    if (chatImages.length + files.length > 8) { setError("每条消息最多添加 8 张图片"); return; }
+    setUploadingImage(true); setError(null);
+    try {
+      for (const file of files) {
+        if (!file.type.startsWith("image/")) { setError("请选择图片文件进行文字识别"); continue; }
+        const draft = await uploadNoteDraft(token, file);
+        setChatImages(current => [...current, draft]);
+        if (!draft.review_body.trim()) setError("图片文字识别未成功，请移除该图片后重试。");
+      }
+    } catch(e) { setError(errorMessage(e)); } finally { setUploadingImage(false); }
+  };
   const [sessions, setSessions] = useState<NoteSearchSession[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selected, setSelected] = useState<NoteSearchSession | null>(null);
-  const [categories, setCategories] = useState<OrganizationItem[]>([]);
-  const [tags, setTags] = useState<OrganizationItem[]>([]);
-  const [title, setTitle] = useState("新的笔记检索会话");
-  const [categoryId, setCategoryId] = useState("");
-  const [tagIds, setTagIds] = useState<string[]>([]);
+  const [renamingSession, setRenamingSession] = useState<string | null>(null);
+  const [renameTitle, setRenameTitle] = useState("");
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadSessions = () => {
-    Promise.all([getNoteSearchSessions(token), getCategories(token), getTags(token)])
-      .then(([sessionResponse, categoryResponse, tagResponse]) => {
+    getNoteSearchSessions(token)
+      .then((sessionResponse) => {
         setSessions(sessionResponse.items);
-        setCategories(categoryResponse.items);
-        setTags(tagResponse.items);
         if (selectedId) {
           return getNoteSearchSession(token, selectedId).then(setSelected);
-        }
-        if (sessionResponse.items[0]) {
-          setSelectedId(sessionResponse.items[0].id);
-          return getNoteSearchSession(token, sessionResponse.items[0].id).then(setSelected);
         }
         setSelected(null);
         return undefined;
@@ -1202,116 +1289,105 @@ function NoteSearchSessionPanel({ token, refreshKey }: { token: string; refreshK
     loadSessions();
   }, [token, refreshKey]);
 
-  const createSession = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await createNoteSearchSession(token, {
-        title: title.trim() || undefined,
-        category_id: categoryId || null,
-        tag_ids: tagIds,
-      });
-      setSessions((current) => [created, ...current]);
-      setSelectedId(created.id);
-      setSelected(created);
-      setTitle("新的笔记检索会话");
-      setQuestion("");
-    } catch (createError) {
-      setError(errorMessage(createError));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const selectSession = async (sessionId: string) => {
+    onOpen();
+    if (busy || uploadingImage) return;
+    setChatImages([]);
     setSelectedId(sessionId);
     setError(null);
     try {
-      setSelected(await getNoteSearchSession(token, sessionId));
+      const loaded = await getNoteSearchSession(token, sessionId);
+      setSelected(loaded);
     } catch (loadError) {
       setError(errorMessage(loadError));
     }
   };
 
+  const [pendingQuestion, setPendingQuestion] = useState("");
+  const [streamText, setStreamText] = useState("");
+  const [streamStatus, setStreamStatus] = useState("");
   const ask = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedId || !question.trim() || busy) return;
+    if ((!question.trim() && !chatImages.length) || busy || uploadingImage || chatImages.some(image => !image.review_body.trim())) return;
     setBusy(true);
     setError(null);
     try {
-      const response = await askNoteSearchSession(token, selectedId, question.trim());
+      let id = selectedId;
+      if (!id) { const created = await createNoteSearchSession(token, {title: "新对话", category_id: null, tag_ids: []}); id = created.id; setSelectedId(id); setSessions(current => [created, ...current]); }
+      const submitted = question.trim() || "请提取并解读图片中的文字。";
+      setPendingQuestion(submitted); setQuestion(""); setStreamText(""); setStreamStatus("正在连接…");
+      const response = await streamNoteSearchSession(token, id, submitted, chatImages.map(image => image.id), (kind, data) => {
+        if (kind === "delta") setStreamText(current => current + data.text);
+        if (kind === "status") setStreamStatus(data.text);
+        if (kind === "tool_start") {
+          setStreamText("");
+          setStreamStatus((({list_notes: "正在查看笔记目录…", search_notes: "正在搜索笔记…", read_note: "正在读取笔记…", create_note: "正在新建笔记…", update_note: "正在更新笔记…"} as Record<string, string>)[data.tool]) || "正在执行工具…");
+        }
+        if (kind === "tool_end") setStreamStatus(data.status === "success" ? "工具执行完成，继续生成回答…" : "工具执行失败，正在处理…");
+      });
       setSelected({ ...response.session, messages: response.messages });
       setSessions((current) => current.map((session) => (
         session.id === response.session.id ? response.session : session
       )));
       setQuestion("");
+      setPendingQuestion(""); setStreamText(""); setStreamStatus("");
+      setChatImages([]);
     } catch (askError) {
       setError(errorMessage(askError));
+      setPendingQuestion(""); setStreamText("");
     } finally {
       setBusy(false);
     }
   };
 
+  useEffect(() => {
+    const reset = () => { setSelectedId(null); setSelected(null); setQuestion(""); setChatImages([]); };
+    window.addEventListener("zhijian-new-chat", reset);
+    return () => window.removeEventListener("zhijian-new-chat", reset);
+  }, []);
+  const renameSession = async (id: string) => {
+    if (!renameTitle.trim()) return;
+    try {
+      const updated = await renameNoteSearchSession(token, id, renameTitle.trim());
+      setSessions(current => current.map(item => item.id === id ? updated : item));
+      if (selectedId === id) setSelected(updated);
+      setRenamingSession(null);
+    } catch (e) { setError(errorMessage(e)); }
+  };
+  const removeSession = async (id: string) => {
+    if (!window.confirm("删除这条会话及聊天记录？引用的笔记会保留。")) return;
+    try {
+      await deleteNoteSearchSession(token, id);
+      setSessions(current => current.filter(item => item.id !== id));
+      if (selectedId === id) { setSelectedId(null); setSelected(null); setQuestion(""); setChatImages([]); }
+    } catch (e) { setError(errorMessage(e)); }
+  };
   const messages: NoteSearchMessage[] = selected?.messages ?? [];
   return (
-    <section className="panel notes-panel" aria-label="笔记检索会话">
-      <div className="notes-heading">
-        <div>
-          <span className="label">笔记检索会话</span>
-          <h2>只根据你的正式笔记回答</h2>
-          <p>会话消息不会写入知识库；没有充分依据时，助手会明确拒答。</p>
-        </div>
-      </div>
-      <div className="session-create">
-        <input aria-label="会话标题" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} />
-        <select aria-label="会话分类筛选" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
-          <option value="">全部分类</option>
-          {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
-        </select>
-        <div className="tag-options">
-          {tags.map((tag) => (
-            <label className="tag-option" key={tag.id}>
-              <input
-                type="checkbox"
-                checked={tagIds.includes(tag.id)}
-                onChange={(event) => setTagIds((current) => event.target.checked ? [...current, tag.id] : current.filter((id) => id !== tag.id))}
-              />
-              {tag.name}
-            </label>
-          ))}
-        </div>
-        <button type="button" className="secondary" onClick={createSession} disabled={busy}>新建会话</button>
-      </div>
+    <section className="panel notes-panel sessions-panel" aria-label="笔记检索会话">
       <div className="session-layout">
-        <aside className="note-list" aria-label="笔记检索会话列表">
-          <span className="label">我的会话（{sessions.length}）</span>
-          {sessions.length === 0 ? <p className="muted">还没有检索会话。</p> : sessions.map((session) => (
-            <button
-              type="button"
-              className={`note-list-item${selectedId === session.id ? " selected" : ""}`}
-              key={session.id}
-              onClick={() => selectSession(session.id)}
-            >
-              <strong>{session.title}</strong>
-              <span>{session.tag_ids.length > 0 ? `标签筛选 ${session.tag_ids.length} 项` : "当前笔记范围"}</span>
-            </button>
-          ))}
-        </aside>
+        {document.getElementById("sidebar-sessions") && createPortal(<div className="sidebar-conversations" aria-label="会话列表">
+          {sessions.map(session => <div className={`sidebar-conversation${selectedId === session.id ? " selected" : ""}`} key={session.id}>
+            {renamingSession === session.id ? <form onSubmit={e => { e.preventDefault(); void renameSession(session.id); }}><input autoFocus aria-label="重命名会话" value={renameTitle} onChange={e => setRenameTitle(e.target.value)} maxLength={200} onKeyDown={e => { if(e.key === "Escape") setRenamingSession(null); }} /><button type="submit">保存</button></form> : <>
+              <button className="conversation-title" type="button" onClick={() => selectSession(session.id)}>{session.title}</button>
+              <details className="conversation-menu"><summary aria-label={`${session.title}的操作`}>⋯</summary><div><button onClick={() => { setRenamingSession(session.id); setRenameTitle(session.title); }}>重命名</button><button onClick={() => removeSession(session.id)}>删除</button></div></details>
+            </>}
+          </div>)}
+        </div>, document.getElementById("sidebar-sessions")!)}
         <div className="session-chat">
-          {selected ? (
-            <>
+          <>
               <div className="session-chat-heading">
                 <div>
-                  <span className="label">当前会话</span>
-                  <h3>{selected.title}</h3>
+                  <h3>{selected?.title ?? "新聊天"}</h3>
                 </div>
-                <span className="muted">正式笔记范围</span>
               </div>
               <div className="session-messages" aria-live="polite">
-                {messages.length === 0 ? <p className="muted">提出一个关于当前笔记的问题。</p> : messages.map((message) => (
+                {messages.length === 0 ? <div className="chat-empty"><NavigationIcon name="sessions" /><h2>有什么想聊的？</h2><p>直接开始聊天，也可以询问你的笔记。</p></div> : messages.map((message) => (
                   <article className={`session-message ${message.role}`} key={message.id}>
                     <strong>{message.role === "user" ? "你" : "助手"}</strong>
-                    {message.content && <p>{message.content}</p>}
+                    {message.tool_events?.map((event, index) => <div className="muted" key={index}>{({list_notes: "查看笔记目录", search_notes: "搜索笔记", read_note: "读取笔记", create_note: "新建笔记", update_note: "更新笔记"} as Record<string, string>)[event.tool] || event.tool} · {event.status === "success" ? "完成" : "失败"}{event.title ? " · " + event.title : ""}</div>)}
+                    {message.content && <ChatMessageBody text={message.content} />}
+                    {message.attachments?.map(image => <div className="chat-sent-image" key={image.draft_id}><span>{image.filename}</span><DraftImagePreview token={token} draftId={image.draft_id} /></div>)}
                     {message.error && (
                       <div className="test-result failure">
                         <strong>{message.error.service}暂时不可用</strong>
@@ -1327,12 +1403,22 @@ function NoteSearchSessionPanel({ token, refreshKey }: { token: string; refreshK
                   </article>
                 ))}
               </div>
-              <form className="session-question" onSubmit={ask}>
-                <textarea aria-label="问题" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="继续追问正式笔记中的内容" rows={3} maxLength={4000} />
-                <button type="submit" disabled={busy || !question.trim()}>{busy ? "检索中…" : "提问"}</button>
+              {busy && <div className="session-messages" aria-live="polite"><article className="session-message user"><strong>你</strong><ChatMessageBody text={pendingQuestion || question} /></article><article className="session-message assistant"><strong>助手</strong><p className="muted" role="status">{streamStatus || "正在准备…"}</p>{streamText && <ChatMessageBody text={streamText} />}</article></div>}
+              <form className={`session-question${draggingImages ? " dragging" : ""}`} onSubmit={ask} onDragOver={e => { e.preventDefault(); setDraggingImages(true); }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDraggingImages(false); }} onDrop={e => { e.preventDefault(); setDraggingImages(false); void addChatImages(Array.from(e.dataTransfer.files)); }} onPaste={e => { const files = Array.from(e.clipboardData.files); if (files.length) { e.preventDefault(); void addChatImages(files); } }}>
+                {chatImages.length > 0 && <div className="chat-image-attachments">{chatImages.map(image => <div className="chat-image-attachment" key={image.id}><span>{image.image.filename}</span><DraftImagePreview token={token} draftId={image.id} /><button type="button" className="remove-chat-image" aria-label={`移除 ${image.image.filename}`} disabled={busy || uploadingImage} onClick={() => setChatImages(current => current.filter(item => item.id !== image.id))}>×</button><small>{image.review_body.trim() ? "文字已识别" : "识别失败"}</small></div>)}</div>}
+                {uploadingImage && <p className="chat-upload-status" role="status">正在上传并识别图片文字…</p>}
+                {draggingImages && <p className="chat-upload-status">松开以添加图片</p>}
+                <input ref={chatImageInput} className="chat-image-input" type="file" accept="image/*" multiple aria-label="选择聊天图片" onChange={e => { void addChatImages(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
+                <textarea aria-label="问题" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    if (!busy && !uploadingImage && (question.trim() || chatImages.length)) event.currentTarget.form?.requestSubmit();
+                  }
+                }} placeholder="发消息，或询问你的笔记…" title="Enter 发送，Shift+Enter 换行" rows={3} maxLength={4000} />
+                <button type="button" className="chat-add-image" aria-label="添加图片" title="添加图片，也可拖入或粘贴" disabled={busy || uploadingImage} onClick={() => chatImageInput.current?.click()}>＋</button>
+                <button type="submit" className="chat-send" aria-label="提问" disabled={busy || uploadingImage || (!question.trim() && !chatImages.length) || chatImages.some(image => !image.review_body.trim())}>{busy ? "…" : "↑"}</button>
               </form>
-            </>
-          ) : <p className="muted">新建会话后开始笔记问答。</p>}
+          </>
           {error && <p className="form-error">{error}</p>}
         </div>
       </div>
@@ -1344,6 +1430,8 @@ function App() {
   const [state, setState] = useState<LoadState>({ runtime: null, ready: null, error: null });
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [restoringLogin, setRestoringLogin] = useState(true);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [configs, setConfigs] = useState<Record<Capability, AIConfiguration | null>>({ ocr: null, embedding: null, llm: null });
   const [capabilityStatuses, setCapabilityStatuses] = useState<Record<Capability, AICapabilityStatus>>({
     ocr: { capability: "ocr", status: "not_configured", failure_category: "not_configured", recovery_direction: null },
@@ -1357,16 +1445,31 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
-  const [notesRefreshKey, setNotesRefreshKey] = useState(0);
+  const [notesRefreshKey] = useState(0);
+  const [newNoteRequest, setNewNoteRequest] = useState(0);
   const [activeSection, setActiveSection] = useState<WorkspaceSection>(() => sectionFromHash());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [modelCapability, setModelCapability] = useState<Capability>("llm");
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const { appearance, brand, saveAppearance } = useAppearance(user?.id);
 
   useEffect(() => {
-    const syncSection = () => setActiveSection(sectionFromHash());
+    const syncSection = () => {
+      if (window.location.hash === "#settings") {
+        if (!user) return;
+        const admin = user.role === "admin";
+        setActiveSection(admin ? "admin" : "notes");
+        if (!admin) setSettingsSection("models");
+        window.history.replaceState(null, "", admin ? "#admin" : "#notes");
+      } else {
+        setActiveSection(user?.role === "admin" ? "admin" : sectionFromHash());
+      }
+    };
     window.addEventListener("hashchange", syncSection);
     if (!window.location.hash) window.location.hash = "#notes";
     return () => window.removeEventListener("hashchange", syncSection);
-  }, []);
+  }, [user]);
 
   const navigate = (section: WorkspaceSection) => {
     setActiveSection(section);
@@ -1387,18 +1490,19 @@ function App() {
     });
   }, []);
 
-  const authenticate = async (event: FormEvent) => {
-    event.preventDefault();
-    setAuthError(null);
-    try {
-      const response: AuthResponse = authMode === "login"
-        ? await login(email, password)
-        : await register(email, password);
+  const applyLogin = async (response: Pick<AuthResponse, "user" | "access_token">, restoring: boolean) => {
+      const legacySettings = window.location.hash === "#settings";
       setUser(response.user);
       setToken(response.access_token);
-      setActiveSection(response.user.role === "admin" ? "admin" : "notes");
+      const section = response.user.role === "admin" ? "admin" : restoring && sectionFromHash() !== "admin" ? sectionFromHash() : "notes";
+      setActiveSection(section);
       setMobileNavOpen(false);
-      window.location.hash = response.user.role === "admin" ? "#admin" : "#notes";
+      if (legacySettings) {
+        window.history.replaceState(null, "", `#${section}`);
+        if (response.user.role !== "admin") setSettingsSection("models");
+      } else {
+        window.location.hash = `#${section}`;
+      }
       if (response.user.role === "admin") {
         setConfigs({ ocr: null, embedding: null, llm: null });
         setCapabilityStatuses({
@@ -1429,12 +1533,44 @@ function App() {
       const wizardKey = `zhijian-ai-wizard-skipped:${response.user.id}`;
       setWizardOpen(saved.items.length === 0 && localStorage.getItem(wizardKey) !== "1");
       setWizardIndex(0);
+  };
+
+  const restoreLogin = async () => {
+    setRestoringLogin(true); setRestoreError(null);
+    try {
+      const savedToken = localStorage.getItem("zhijian-session-token");
+      if (savedToken) {
+        const restoredUser = await getCurrentUser(savedToken);
+        await applyLogin({user: restoredUser, access_token: savedToken}, true);
+      }
+    } catch (error) {
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        localStorage.removeItem("zhijian-session-token");
+        setUser(null); setToken(null);
+      } else setRestoreError("暂时无法恢复登录：" + errorMessage(error));
+    } finally { setRestoringLogin(false); }
+  };
+  useEffect(() => { void restoreLogin(); }, []);
+
+  const authenticate = async (event: FormEvent) => {
+    event.preventDefault();
+    setAuthError(null);
+    try {
+      const response: AuthResponse = authMode === "login"
+        ? await login(email, password)
+        : await register(email, password);
+      localStorage.setItem("zhijian-session-token", response.access_token);
+      setPassword("");
+      await applyLogin(response, false);
     } catch (error) {
       setAuthError(errorMessage(error));
     }
   };
 
   const logout = () => {
+    if (token) void revokeLogin(token).catch(() => {});
+    localStorage.removeItem("zhijian-session-token");
+    setRestoreError(null);
     setUser(null);
     setToken(null);
     setConfigs({ ocr: null, embedding: null, llm: null });
@@ -1445,6 +1581,8 @@ function App() {
     });
     setAdapters([]);
     setWizardOpen(false);
+    setSettingsSection(null);
+    setModelCapability("llm");
     setActiveSection("notes");
     setMobileNavOpen(false);
     window.location.hash = "#notes";
@@ -1483,6 +1621,13 @@ function App() {
     if (wizardIndex < capabilities.length - 1) setWizardIndex((index) => index + 1);
     else setWizardOpen(false);
   };
+
+  const closeSettings = () => {
+    setSettingsSection(null);
+    settingsButton.current?.focus();
+  };
+
+  if (restoringLogin || restoreError) return <main className="app-shell"><section className="panel"><p>{restoreError || "正在恢复登录…"}</p>{restoreError && <button onClick={() => void restoreLogin()}>重试</button>}</section></main>;
 
   if (!user || !token) {
     return (
@@ -1537,20 +1682,21 @@ function App() {
     <main className="app-shell">
       <aside className={`sidebar${mobileNavOpen ? " open" : ""}`}>
         <div className="sidebar-brand">
-          <div className="brand-mark">知</div>
-          <div><strong>知笺</strong><span>WAYFINDER · T06</span></div>
+          <BrandMark icon={appearance.icon} />
+          <div><strong>{brand}</strong></div>
         </div>
         <div className="sidebar-label">工作区</div>
         <nav className="main-nav" aria-label="主导航">
           {visibleNavigation.map((item) => (
-            <button type="button" key={item.id} className={`nav-item${activeSection === item.id ? " active" : ""}`} onClick={() => navigate(item.id)}>
-              <span className="nav-icon" aria-hidden="true">{item.icon}</span>
-              <span><strong>{item.label}</strong><small>{item.description}</small></span>
+            <button type="button" key={item.id} className={`nav-item${activeSection === item.id ? " active" : ""}`} onClick={() => { navigate(item.id); if (item.id === "sessions") window.dispatchEvent(new Event("zhijian-new-chat")); }}>
+              <NavigationIcon name={item.icon} />
+              <span><strong>{item.label}</strong></span>
             </button>
           ))}
         </nav>
+        <div id="sidebar-sessions" />
         <div className="sidebar-footer">
-          <div className="sidebar-runtime"><span className={`status-dot ${ready?.status === "ready" ? "is-ok" : "is-warn"}`} /><span>API {ready?.status === "ready" ? "已就绪" : "等待依赖"}</span></div>
+          {user.role !== "admin" && <button ref={settingsButton} type="button" className={`nav-item${settingsSection ? " active" : ""}`} aria-haspopup="dialog" onClick={() => setSettingsSection("appearance")}><NavigationIcon name="settings" /><strong>设置</strong></button>}
           <div className="sidebar-user"><span className="avatar">{user.email.slice(0, 1).toUpperCase()}</span><div><strong>{user.email}</strong><small>{user.role === "admin" ? "管理员" : "个人账户"}</small></div></div>
         </div>
       </aside>
@@ -1558,51 +1704,64 @@ function App() {
       <div className="workspace">
         <header className="topbar">
           <button type="button" className="menu-button" aria-label="打开导航" onClick={() => setMobileNavOpen(true)}><span /><span /><span /></button>
-          <div className="breadcrumbs"><span>知笺</span><b>/</b><strong>{activeContent.title}</strong></div>
+          <div className="breadcrumbs"><span>{brand}</span><b>/</b><strong>{activeContent.title}</strong></div>
           <div className="topbar-actions">
             <span className="account-email">{user.email}</span>
             <button type="button" className="topbar-button" onClick={logout}>退出登录</button>
           </div>
         </header>
         {state.error && <p className="banner error">后端暂不可用：{state.error}</p>}
-        <section className="section-intro">
-          <div><span className="label">{activeContent.eyebrow}</span><h1>{activeContent.title}</h1><p>{activeContent.description}</p></div>
-          {activeSection === "notes" && <button type="button" onClick={() => navigate("notes")}>＋ 新建笔记</button>}
-          {activeSection === "drafts" && <span className="section-kicker">图片 → 校对 → 正式笔记</span>}
-          {activeSection === "sessions" && <span className="section-kicker">RAG · 仅限个人知识库</span>}
-        </section>
-        <div className="workspace-content">
+        {activeSection === "notes" && <div className="notes-toolbar">
+          <button type="button" className="secondary" onClick={() => { setNewNoteRequest((request) => request + 1); }}>＋ 新建笔记</button>
+        </div>}
+        <div className={`workspace-content${activeSection === "sessions" ? " chat-workspace" : ""}`}>
           {user.role === "admin" ? <AdminPanel token={token} /> : <>
           {activeSection === "notes" && (
             <>
-              {wizardOpen && <section className="setup-callout"><div><span className="setup-icon">✦</span><div><strong>AI 服务还未配置</strong><p>基础笔记和关键词检索可以直接使用；需要 OCR、语义检索或问答时，再完成配置。</p></div></div><button type="button" className="secondary" onClick={() => navigate("settings")}>去配置</button></section>}
-              <NotesPanel token={token} refreshKey={notesRefreshKey} />
+              <div><NotesPanel token={token} refreshKey={notesRefreshKey} newNoteRequest={newNoteRequest} /></div>
+
             </>
           )}
-          {activeSection === "drafts" && <ImageDraftPanel token={token} onFormalized={() => setNotesRefreshKey((key) => key + 1)} />}
-          {activeSection === "sessions" && <NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} />}
-          {activeSection === "settings" && (
-            <>
-              <section className="status-overview" aria-label="运行状态">
-                <article><span className="label">API 状态</span><strong className={ready?.status === "ready" ? "ok" : "warn"}>{ready?.status === "ready" ? "已就绪" : ready?.status === "not_ready" ? "依赖不可用" : "等待依赖"}</strong><p>服务：{runtime?.service ?? "—"}</p></article>
-                <article><span className="label">数据存储</span><strong>{runtime?.database_backend === "postgresql" ? "PostgreSQL 16" : "—"}</strong><p>应用目录：{runtime?.storage_root_configured ? "已配置" : "—"}</p></article>
-                <article><span className="label">AI 运行模式</span><strong className={isOffline ? "warn" : "ok"}>{runtime?.ai_runtime ?? "—"}</strong><p>{isOffline ? "确定性测试模式" : "真实服务适配器"}</p></article>
-              </section>
-              {dependencyErrors && <p className="banner error">依赖检查：{dependencyErrors}</p>}
-              {wizardOpen ? (
-                <section className="panel wizard" aria-label="AI 服务配置向导">
-                  <div className="wizard-heading"><div><span className="label">首次配置</span><h2>配置 {currentWizardCapability.label}</h2><p>完成后可以随时在下方修改服务配置。</p></div><span className="step-badge">步骤 {wizardIndex + 1} / {capabilities.length}</span></div>
-                  <ConfigCard capability={currentWizardCapability.id} label={currentWizardCapability.label} hint={currentWizardCapability.hint} token={token} config={configs[currentWizardCapability.id]} adapters={adapters} capabilityStatus={capabilityStatuses[currentWizardCapability.id]} onChanged={(config) => updateConfiguration(currentWizardCapability.id, config)} onSaved={advanceWizard} />
-                  <div className="wizard-actions"><button type="button" className="secondary" onClick={skipWizard}>跳过向导</button><button type="button" className="secondary" onClick={advanceWizard}>稍后配置此项</button></div>
-                </section>
-              ) : (
-                <section className="config-grid" aria-label="AI 服务配置">{capabilities.map(({ id, label, hint }) => <ConfigCard key={id} capability={id} label={label} hint={hint} token={token} config={configs[id]} adapters={adapters} capabilityStatus={capabilityStatuses[id]} onChanged={(config) => updateConfiguration(id, config)} />)}</section>
-              )}
-            </>
-          )}
+          <div hidden={activeSection !== "sessions"}><NoteSearchSessionPanel token={token} refreshKey={notesRefreshKey} onOpen={() => navigate("sessions")} /></div>
           </>}
         </div>
       </div>
+      {settingsSection && user.role !== "admin" && (
+        <SettingsDialog section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings} modelContent={<>
+          {wizardOpen ? (
+            <section className="wizard" aria-label="AI 服务配置向导">
+              <div className="wizard-heading">
+                <div><h3>配置 {currentWizardCapability.label}</h3><p>可随时在「模型」中修改服务配置。</p></div>
+                <span className="step-badge">{wizardIndex + 1} / {capabilities.length}</span>
+              </div>
+              <ConfigCard key={currentWizardCapability.id} capability={currentWizardCapability.id} label={currentWizardCapability.label} hint={currentWizardCapability.hint} token={token} config={configs[currentWizardCapability.id]} adapters={adapters} capabilityStatus={capabilityStatuses[currentWizardCapability.id]} onChanged={(config) => updateConfiguration(currentWizardCapability.id, config)} onSaved={advanceWizard} />
+              <div className="wizard-actions"><button type="button" className="secondary" onClick={skipWizard}>跳过向导</button><button type="button" className="secondary" onClick={advanceWizard}>稍后配置此项</button></div>
+            </section>
+          ) : (
+            <section aria-label="AI 服务配置">
+              <nav className="model-capabilities" aria-label="服务类型">
+                {modelCapabilities.map(({ id, label }) => <button key={id} type="button" aria-pressed={id === modelCapability} onClick={() => setModelCapability(id)}>{label}</button>)}
+              </nav>
+              {modelCapabilities.map(({ id, label, hint }) => (
+                <div key={id} hidden={id !== modelCapability}>
+                  <ConfigCard capability={id} label={label} hint={hint} token={token} config={configs[id]} adapters={adapters} capabilityStatus={capabilityStatuses[id]} onChanged={(config) => updateConfiguration(id, config)} />
+                </div>
+              ))}
+            </section>
+          )}
+          <details className="runtime-details">
+            <summary>运行状态 · {ready?.status === "ready" ? "已就绪" : "等待依赖"}</summary>
+            <section className="status-overview" aria-label="运行状态">
+              <article><span className="label">API 状态</span><strong className={ready?.status === "ready" ? "ok" : "warn"}>{ready?.status === "ready" ? "已就绪" : ready?.status === "not_ready" ? "依赖不可用" : "等待依赖"}</strong><p>服务：{runtime?.service ?? "—"}</p></article>
+              <article><span className="label">数据存储</span><strong>{runtime?.database_backend === "postgresql" ? "PostgreSQL 16" : "—"}</strong><p>应用目录：{runtime?.storage_root_configured ? "已配置" : "—"}</p></article>
+              <article><span className="label">AI 运行模式</span><strong className={isOffline ? "warn" : "ok"}>{runtime?.ai_runtime ?? "—"}</strong><p>{isOffline ? "确定性测试模式" : "真实服务适配器"}</p></article>
+            </section>
+            {dependencyErrors && <p className="banner error">依赖检查：{dependencyErrors}</p>}
+          </details>
+        </>}>
+          <AppearanceSettings appearance={appearance} onSave={saveAppearance} />
+        </SettingsDialog>
+      )}
     </main>
   );
 }

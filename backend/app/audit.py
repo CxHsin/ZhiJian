@@ -22,6 +22,7 @@ _SAFE_METADATA_KEYS = frozenset(
         "status",
         "test_kind",
         "resource_type",
+        "resource_id",
         "reason",
         "http_status",
         "retryable",
@@ -45,7 +46,9 @@ _SAFE_METADATA_VALUES = {
     ),
     "status": frozenset({"available", "unavailable", "queued"}),
     "test_kind": frozenset({"deterministic", "real"}),
-    "resource_type": frozenset({"account", "audit_event", "session", "semantic_index"}),
+    "resource_type": frozenset(
+        {"account", "audit_event", "session", "semantic_index", "notes", "drafts", "sessions"}
+    ),
     "reason": frozenset(
         {
             "ACCOUNT_ALREADY_EXISTS",
@@ -78,9 +81,13 @@ _SAFE_IDENTIFIER_VALUES = frozenset(
         "ocr",
         "embedding",
         "llm",
+        "chat.note.create",
+        "chat.note.update",
         "auth.login",
         "auth.logout",
         "admin.accounts.list",
+        "admin.account.view",
+        "admin.content.view",
         "admin.audit.view",
         "admin.account.enable",
         "admin.account.disable",
@@ -137,7 +144,9 @@ def safe_metadata(metadata: Mapping[str, object] | None) -> dict[str, object]:
     for key, value in metadata.items():
         if key not in _SAFE_METADATA_KEYS:
             continue
-        if isinstance(value, bool):
+        if key == "resource_id" and isinstance(value, str):
+            safe[key] = _safe_identifier(value)
+        elif isinstance(value, bool):
             safe[key] = value
         elif isinstance(value, int):
             safe[key] = value
@@ -145,9 +154,7 @@ def safe_metadata(metadata: Mapping[str, object] | None) -> dict[str, object]:
             safe[key] = value
         elif isinstance(value, str):
             safe[key] = (
-                value
-                if value in _SAFE_METADATA_VALUES.get(key, frozenset())
-                else "redacted"
+                value if value in _SAFE_METADATA_VALUES.get(key, frozenset()) else "redacted"
             )
     return safe
 
@@ -187,6 +194,8 @@ class AuditStore(Protocol):
 
     def list_recent(self, limit: int) -> list[AuditEvent]: ...
 
+    def list_for_account(self, user_id: UUID, limit: int) -> list[AuditEvent]: ...
+
 
 class InMemoryAuditStore:
     """Bounded test store mirroring the production audit contract."""
@@ -221,6 +230,14 @@ class InMemoryAuditStore:
     def list_recent(self, limit: int) -> list[AuditEvent]:
         with self._lock:
             return list(reversed(self._events[-limit:]))
+
+    def list_for_account(self, user_id: UUID, limit: int) -> list[AuditEvent]:
+        with self._lock:
+            return [
+                event
+                for event in reversed(self._events)
+                if event.actor == str(user_id) or event.object_id == str(user_id)
+            ][:limit]
 
 
 class PostgresAuditStore:
@@ -303,3 +320,14 @@ class PostgresAuditStore:
                 )
                 rows = cursor.fetchall()
         return [self._event(row) for row in rows]
+
+    def list_for_account(self, user_id: UUID, limit: int) -> list[AuditEvent]:
+        with self._connect() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """SELECT id, actor, occurred_at, action, object_id, outcome, metadata
+                       FROM app_audit_events WHERE actor = %s OR object_id = %s
+                       ORDER BY occurred_at DESC, id DESC LIMIT %s""",
+                    (str(user_id), str(user_id), limit),
+                )
+                return [self._event(row) for row in cursor.fetchall()]

@@ -1,0 +1,10 @@
+const task=await taskSpace(18); const p=task.page('p1');
+await p.click("loc=role:button[name='保存笔记']");
+await p.waitForFunction(()=>document.body.innerText.includes('异步索引与版本控制'));
+await p.screenshot({path:'D:/ZhiJian/docs/thesis-draft/assets/ui-notes.png',fullPage:true});
+await p.fill('loc=css:input[placeholder="只检索正式笔记正文"]','content_version');
+await p.click("loc=role:button[name='检索']");
+console.log(await p.snapshot({scope:'full_page'}));
+const q=task.page('p2');
+await q.goto('https://www.bing.com/search?q='+encodeURIComponent('"数据库系统概论" "第6版" "出版时间"'));
+console.log((await q.evaluate(()=>document.body.innerText)).slice(0,5000));

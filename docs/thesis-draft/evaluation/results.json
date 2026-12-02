@@ -1,0 +1,239 @@
+{
+  "keyword": {
+    "n": 30,
+    "recall3": 0.13333333333333333,
+    "mrr": 0.11666666666666667,
+    "queries": [
+      {
+        "query": "Q01",
+        "type": "literal",
+        "ranking": [
+          "N01"
+        ],
+        "recall3": 1.0,
+        "rr": 1.0
+      },
+      {
+        "query": "Q02",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q03",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q04",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q05",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q06",
+        "type": "literal",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q07",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q08",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q09",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q10",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q11",
+        "type": "literal",
+        "ranking": [
+          "N11"
+        ],
+        "recall3": 1.0,
+        "rr": 1.0
+      },
+      {
+        "query": "Q12",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q13",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q14",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q15",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q16",
+        "type": "literal",
+        "ranking": [
+          "N16"
+        ],
+        "recall3": 1.0,
+        "rr": 1.0
+      },
+      {
+        "query": "Q17",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q18",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q19",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q20",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q21",
+        "type": "literal",
+        "ranking": [
+          "N22",
+          "N21"
+        ],
+        "recall3": 1.0,
+        "rr": 0.5
+      },
+      {
+        "query": "Q22",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q23",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q24",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q25",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q26",
+        "type": "literal",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q27",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q28",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q29",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      },
+      {
+        "query": "Q30",
+        "type": "paraphrase",
+        "ranking": [],
+        "recall3": 0.0,
+        "rr": 0
+      }
+    ]
+  },
+  "semantic": null,
+  "hybrid": null,
+  "ocr": null,
+  "qa": null,
+  "code_sha256": "9139b65716a94373496dfcda6ebbed1d1d434eac664d60608c6ea9c043b0098e",
+  "dataset_sha256": {
+    "notes.json": "fb898a477b14f29f7fc85aa8d07b0f505173cdfb32a16cb52bd3ef89f6780752",
+    "queries.json": "b7ed9de9c142b00a27430e8eeddb02b86dd769ea20b135f888a367402850c275",
+    "ocr.json": "0813909e1aee2b0a4d5dce67ec7c02d6d93de37de0c6e23052ddb9480311aa63",
+    "qa.json": "5ea453cdbc0389e0098f3de976854b7b3c7553ee6977325b1bccd8a866a27078"
+  }
+}

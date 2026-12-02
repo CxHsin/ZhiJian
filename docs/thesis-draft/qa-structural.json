@@ -1,0 +1,36 @@
+{
+  "word/footer1.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "word/footer2.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "word/footer3.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "word/footer4.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "word/footer5.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "word/header1.xml": {
+    "text_same": true,
+    "xml_semantic_same": true
+  },
+  "sections": 6,
+  "placeholder_checks": {
+    "XXXXX": false,
+    "人岗匹配": false,
+    "工科批注版": false,
+    "20XX": false,
+    "□": false
+  },
+  "body_chinese_chars": 14162,
+  "image_count": 11
+}

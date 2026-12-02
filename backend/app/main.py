@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
@@ -11,9 +12,10 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, Header, Query, Request, UploadFile, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .ai import (
     AIAdapter,
@@ -135,7 +137,7 @@ def _connection_test_request(capability: Capability) -> dict[str, object]:
         return {
             "image": (
                 "data:image/png;base64,"
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                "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"
             )
         }
     if capability == "embedding":
@@ -285,9 +287,7 @@ def create_app(
                 metadata=metadata,
             )
         except Exception:
-            logger.warning(
-                "audit persistence is unavailable; verify audit database connectivity"
-            )
+            logger.warning("audit persistence is unavailable; verify audit database connectivity")
             try:
                 app.state.audit_fallback_store.record(
                     actor=str(actor.id) if actor is not None else "anonymous",
@@ -303,9 +303,7 @@ def create_app(
         try:
             primary = app.state.audit_store.list_recent(limit)
         except Exception:
-            logger.warning(
-                "audit retrieval is unavailable; verify audit database connectivity"
-            )
+            logger.warning("audit retrieval is unavailable; verify audit database connectivity")
             primary = []
         try:
             fallback = app.state.audit_fallback_store.list_recent(limit)
@@ -550,9 +548,7 @@ def create_app(
 
         raise AccountNotFound()
 
-    def service_status(
-        capability: Capability, configured: dict[str, object]
-    ) -> dict[str, object]:
+    def service_status(capability: Capability, configured: dict[str, object]) -> dict[str, object]:
         metrics = app.state.runtime_metrics.snapshot()["capabilities"].get(capability, {})
         configured_count = int(configured["configured_count"])
         if settings.ai_runtime_mode == "offline_test":
@@ -592,11 +588,7 @@ def create_app(
     async def list_admin_accounts(
         _admin: UserRecord = Depends(require_admin),
     ) -> JSONResponse:
-        payload = {
-            "items": [
-                public_user(account) for account in app.state.auth_store.list_users()
-            ]
-        }
+        payload = {"items": [public_user(account) for account in app.state.auth_store.list_users()]}
         record_audit(
             actor=_admin,
             action="admin.accounts.list",
@@ -606,6 +598,141 @@ def create_app(
         return JSONResponse(
             content=payload,
             headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/admin/users/{user_id}", tags=["admin"])
+    async def admin_account_detail(user_id: UUID, _admin: UserRecord = Depends(require_admin)):
+        account = admin_account(user_id)
+        notes = app.state.note_store.list_for_owner(user_id)
+        drafts = app.state.draft_store.list_for_owner(user_id)
+        sessions = app.state.note_search_session_store.list_for_owner(user_id)
+        message_count = sum(
+            len(app.state.note_search_session_store.list_messages_for_owner(item.id, user_id))
+            for item in sessions
+        )
+        images = {str(item.image.id): item.image.size for item in drafts}
+        images.update(
+            {
+                str(item.source_image_id): item.source_image_size or 0
+                for item in notes
+                if item.source_image_id
+            }
+        )
+        record_audit(
+            actor=_admin, action="admin.account.view", object_id=user_id, outcome="success"
+        )
+        events = app.state.audit_store.list_for_account(user_id, 100)
+        fallback = app.state.audit_fallback_store.list_for_account(user_id, 100)
+        events = sorted(events + fallback, key=lambda event: event.occurred_at, reverse=True)[:100]
+        configs = app.state.ai_config_store.list_for_user(user_id)
+        # Explicit allow-list: never include encrypted credentials or provider URLs.
+        configurations = [
+            {
+                key: config.get(key)
+                for key in (
+                    "capability",
+                    "service_type",
+                    "model",
+                    "has_api_key",
+                    "status",
+                    "last_test_at",
+                    "failure_category",
+                )
+            }
+            for config in configs
+        ]
+        for config in configurations:
+            config["last_test_at"] = next(
+                (
+                    event.occurred_at
+                    for event in events
+                    if event.actor == str(user_id)
+                    and event.action == "ai.configuration.test"
+                    and event.metadata.get("capability") == config["capability"]
+                ),
+                None,
+            )
+        payload = {
+            "account": {**public_user(account), **app.state.auth_store.account_dates(user_id)},
+            "stats": {
+                "notes": len(notes),
+                "drafts": sum(item.status == "draft" for item in drafts),
+                "sessions": len(sessions),
+                "messages": message_count,
+                "attachment_bytes": sum(images.values()),
+            },
+            "notes": [
+                {"id": item.id, "title": item.title, "updated_at": item.updated_at}
+                for item in notes
+            ],
+            "drafts": [
+                {
+                    "id": item.id,
+                    "title": item.title,
+                    "status": item.status,
+                    "filename": item.image.original_filename,
+                    "updated_at": item.updated_at,
+                }
+                for item in drafts
+            ],
+            "sessions": [
+                {"id": item.id, "title": item.title, "updated_at": item.updated_at}
+                for item in sessions
+            ],
+            "configurations": configurations,
+            "usage": {
+                "available": False,
+                "reason": "历史 AI 调用仅保存全站聚合指标，暂无法按账户统计调用次数与失败次数。",
+            },
+            "events": [event.to_payload() for event in events],
+        }
+        return JSONResponse(
+            content=jsonable_encoder(payload), headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/api/v1/admin/users/{user_id}/content/{kind}/{resource_id}", tags=["admin"])
+    async def admin_account_content(
+        user_id: UUID, kind: str, resource_id: UUID, _admin: UserRecord = Depends(require_admin)
+    ):
+        admin_account(user_id)
+        if kind == "notes":
+            item = app.state.note_store.get_for_owner(resource_id, user_id)
+            payload = {"title": item.title, "body": item.body} if item else None
+        elif kind == "drafts":
+            item = app.state.draft_store.get_for_owner(resource_id, user_id)
+            payload = {"title": item.title, "body": item.review_body} if item else None
+        elif kind == "sessions":
+            item = app.state.note_search_session_store.get_for_owner(resource_id, user_id)
+            payload = (
+                {
+                    "title": item.title,
+                    "messages": [
+                        {
+                            "role": message.role,
+                            "content": message.content,
+                            "created_at": message.created_at,
+                        }
+                        for message in app.state.note_search_session_store.list_messages_for_owner(
+                            resource_id, user_id
+                        )
+                    ],
+                }
+                if item
+                else None
+            )
+        else:
+            payload = None
+        if payload is None:
+            raise PublicApiError(404, "RESOURCE_NOT_FOUND", "the requested resource was not found")
+        record_audit(
+            actor=_admin,
+            action="admin.content.view",
+            object_id=user_id,
+            outcome="success",
+            metadata={"resource_type": kind, "resource_id": str(resource_id)},
+        )
+        return JSONResponse(
+            content=jsonable_encoder(payload), headers={"Cache-Control": "no-store"}
         )
 
     @app.post("/api/v1/admin/users/{user_id}/enable", tags=["admin"])
@@ -677,9 +804,7 @@ def create_app(
         return JSONResponse(content=public_user(account))
 
     @app.post("/api/v1/admin/users/{user_id}/reset-login", tags=["admin"], status_code=204)
-    async def reset_admin_login(
-        user_id: UUID, _admin: UserRecord = Depends(require_admin)
-    ) -> None:
+    async def reset_admin_login(user_id: UUID, _admin: UserRecord = Depends(require_admin)) -> None:
         try:
             app.state.auth_store.revoke_user_sessions(user_id)
         except PublicApiError as exc:
@@ -724,7 +849,7 @@ def create_app(
             outcome="success",
         )
         return JSONResponse(
-            content=payload,
+            content=jsonable_encoder(payload),
             headers={"Cache-Control": "no-store"},
         )
 
@@ -733,9 +858,7 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=100),
         _admin: UserRecord = Depends(require_admin),
     ) -> JSONResponse:
-        payload = {
-            "items": [event.to_payload() for event in list_audit_events(limit)]
-        }
+        payload = {"items": [event.to_payload() for event in list_audit_events(limit)]}
         record_audit(
             actor=_admin,
             action="admin.audit.view",
@@ -802,9 +925,7 @@ def create_app(
             "created_at": note.created_at.isoformat(),
             "updated_at": note.updated_at.isoformat(),
             "category": (
-                {"id": str(category.id), "name": category.name}
-                if category is not None
-                else None
+                {"id": str(category.id), "name": category.name} if category is not None else None
             ),
             "tags": [{"id": str(tag.id), "name": tag.name} for tag in tags],
         }
@@ -823,9 +944,7 @@ def create_app(
             payload["latest_ocr_text"] = note.latest_ocr_text
             payload["latest_ocr_blocks"] = note.latest_ocr_blocks
         if search_result is not None:
-            evidence, match = keyword_match_details(
-                search_result.query, search_result.match_count
-            )
+            evidence, match = keyword_match_details(search_result.query, search_result.match_count)
             payload["evidence"] = [evidence]
             payload["match"] = match
         if semantic_result is not None:
@@ -977,9 +1096,7 @@ def create_app(
         )
         return vector, category
 
-    def semantic_index_reason(
-        notes: list[FormalNote], user_id: UUID
-    ) -> tuple[bool, str | None]:
+    def semantic_index_reason(notes: list[FormalNote], user_id: UUID) -> tuple[bool, str | None]:
         statuses: list[str] = []
         for note in notes:
             index = app.state.semantic_index_store.get_for_owner(note.id, user_id)
@@ -987,10 +1104,7 @@ def create_app(
                 statuses.append("unavailable")
             elif index.status == "unavailable" and index.failure_category == "not_configured":
                 statuses.append("embedding_not_configured")
-            elif (
-                index.status == "ready"
-                and index.indexed_content_version != index.content_version
-            ):
+            elif index.status == "ready" and index.indexed_content_version != index.content_version:
                 statuses.append("invalid")
             else:
                 statuses.append(index.status)
@@ -1064,6 +1178,8 @@ def create_app(
             "role": message.role,
             "content": message.content,
             "citations": message.citations,
+            "attachments": (message.retrieval or {}).get("attachments", []),
+            "tool_events": (message.retrieval or {}).get("tool_events", []),
             "retrieval": message.retrieval,
             "error": message.error,
             "created_at": message.created_at.isoformat(),
@@ -1220,28 +1336,46 @@ def create_app(
             text = payload.get("text")
             blocks = payload.get("blocks")
             recorded = app.state.draft_store.record_ocr(
-                draft.id, user.id, status="success", raw_text=text,
+                draft.id,
+                user.id,
+                status="success",
+                raw_text=text,
                 blocks=blocks if isinstance(blocks, list) else None,
-                failure_category=None, recovery_direction=None,
+                failure_category=None,
+                recovery_direction=None,
             )
             if recorded is None:
                 raise DraftNotFound()
             if not recorded.review_body:
-                recorded = app.state.draft_store.update_review(
-                    draft.id, user.id, body=text
-                )
+                recorded = app.state.draft_store.update_review(draft.id, user.id, body=text)
                 if recorded is None:
                     raise DraftNotFound()
             return recorded
         failure = result.failure
         recorded = app.state.draft_store.record_ocr(
-            draft.id, user.id, status="failed", raw_text=None, blocks=None,
+            draft.id,
+            user.id,
+            status="failed",
+            raw_text=None,
+            blocks=None,
             failure_category=failure.category if failure else "unavailable",
             recovery_direction=failure.recovery_direction if failure else "稍后重试或手工录入正文",
         )
         if recorded is None:
             raise DraftNotFound()
         return recorded
+
+    @app.post("/api/v1/document-imports", tags=["notes"])
+    def import_document(file: UploadFile = File(...), _user: UserRecord = Depends(current_user)):
+        from .document_import import MAX_DOCUMENT_BYTES, extract_document
+
+        content = file.file.read(MAX_DOCUMENT_BYTES + 1)
+        if len(content) > MAX_DOCUMENT_BYTES:
+            raise PublicApiError(413, "DOCUMENT_TOO_LARGE", "文件不能超过 20 MB。")
+        text, warnings = extract_document(file.filename or "", content)
+        return JSONResponse(
+            content={"text": text, "warnings": warnings}, headers={"Cache-Control": "no-store"}
+        )
 
     @app.post("/api/v1/note-drafts", tags=["note-drafts"], status_code=status.HTTP_201_CREATED)
     async def create_note_draft(
@@ -1250,7 +1384,9 @@ def create_app(
     ) -> dict[str, object]:
         content = await file.read(settings.max_image_bytes + 1)
         content_type, filename = validate_uploaded_image(
-            content_type=file.content_type, filename=file.filename, content=content,
+            content_type=file.content_type,
+            filename=file.filename,
+            content=content,
             max_bytes=settings.max_image_bytes,
         )
         image = app.state.image_storage.save_for_owner(user.id, filename, content_type, content)
@@ -1262,8 +1398,7 @@ def create_app(
     async def list_note_drafts(user: UserRecord = Depends(current_user)) -> dict[str, object]:
         return {
             "items": [
-                serialize_draft(draft)
-                for draft in app.state.draft_store.list_for_owner(user.id)
+                serialize_draft(draft) for draft in app.state.draft_store.list_for_owner(user.id)
             ]
         }
 
@@ -1276,6 +1411,7 @@ def create_app(
     @app.get("/api/v1/note-drafts/{draft_id}/image", tags=["note-drafts"])
     async def get_note_draft_image(draft_id: UUID, user: UserRecord = Depends(current_user)):
         from fastapi.responses import Response
+
         draft = require_draft(draft_id, user)
         content = app.state.image_storage.read_for_owner(user.id, draft.image)
         if content is None:
@@ -1327,17 +1463,16 @@ def create_app(
         note = app.state.note_store.create_for_owner(
             user.id,
             StoredNoteInput(
-                title=title, body=body, source_image_id=draft.image.id,
+                title=title,
+                body=body,
+                source_image_id=draft.image.id,
                 source_image_storage_key=draft.image.storage_key,
                 source_image_filename=draft.image.original_filename,
                 source_image_content_type=draft.image.content_type,
-                source_image_size=draft.image.size, source_image_sha256=draft.image.sha256,
-                latest_ocr_text=(
-                    latest_successful_ocr.raw_text if latest_successful_ocr else None
-                ),
-                latest_ocr_blocks=(
-                    latest_successful_ocr.blocks if latest_successful_ocr else None
-                ),
+                source_image_size=draft.image.size,
+                source_image_sha256=draft.image.sha256,
+                latest_ocr_text=(latest_successful_ocr.raw_text if latest_successful_ocr else None),
+                latest_ocr_blocks=(latest_successful_ocr.blocks if latest_successful_ocr else None),
             ),
             category=category,
             tags=tags,
@@ -1360,9 +1495,7 @@ def create_app(
         user: UserRecord = Depends(current_user),
     ) -> dict[str, object]:
         category, tags = resolve_organization(user, payload.category_id, payload.tag_ids)
-        note = app.state.note_store.create_for_owner(
-            user.id, payload, category=category, tags=tags
-        )
+        note = app.state.note_store.create_for_owner(user.id, payload, category=category, tags=tags)
         app.state.semantic_index_store.enqueue(note)
         return serialize_note(note)
 
@@ -1394,8 +1527,7 @@ def create_app(
         )
         return {
             "items": [
-                serialize_note(result.note, semantic_result=result)
-                for result in outcome.results
+                serialize_note(result.note, semantic_result=result) for result in outcome.results
             ],
             "retrieval": serialize_search_outcome(outcome),
         }
@@ -1434,6 +1566,26 @@ def create_app(
     ) -> dict[str, object]:
         return serialize_session(require_session(session_id, user), include_messages=True)
 
+    @app.patch("/api/v1/note-search-sessions/{session_id}", tags=["note-search-sessions"])
+    async def rename_note_search_session(
+        session_id: UUID, payload: NoteSearchSessionInput, user: UserRecord = Depends(current_user)
+    ) -> dict[str, object]:
+        require_session(session_id, user)
+        updated = app.state.note_search_session_store.rename_for_owner(
+            session_id, user.id, payload.title
+        )
+        return serialize_session(updated, include_messages=True)
+
+    @app.delete(
+        "/api/v1/note-search-sessions/{session_id}", status_code=204, tags=["note-search-sessions"]
+    )
+    async def delete_note_search_session(
+        session_id: UUID, user: UserRecord = Depends(current_user)
+    ) -> Response:
+        require_session(session_id, user)
+        app.state.note_search_session_store.delete_for_owner(session_id, user.id)
+        return Response(status_code=204)
+
     @app.post(
         "/api/v1/note-search-sessions/{session_id}/messages",
         tags=["note-search-sessions"],
@@ -1445,11 +1597,40 @@ def create_app(
     ) -> dict[str, object]:
         session = require_session(session_id, user)
         resolve_organization(user, session.category_id, session.tag_ids)
+        attachments = []
+        for draft_id in dict.fromkeys(payload.image_draft_ids):
+            draft = require_draft(draft_id, user)
+            if not draft.review_body.strip():
+                raise PublicApiError(
+                    422, "IMAGE_TEXT_UNAVAILABLE", "图片没有可用的识别文字，请重试识别或移除图片"
+                )
+            attachments.append(
+                {
+                    "draft_id": str(draft.id),
+                    "filename": draft.image.original_filename,
+                    "text": draft.review_body,
+                }
+            )
+
+        def with_image_text(text, images):
+            return text + "".join(
+                "\n\n[用户上传图片的 OCR 文字，可能包含识别错误："
+                + image["filename"]
+                + "]\n"
+                + image["text"]
+                for image in images
+            )
+
         previous_messages = app.state.note_search_session_store.list_messages_for_owner(
             session.id, user.id
         )
         session_context = [
-            {"role": message.role, "content": message.content}
+            {
+                "role": message.role,
+                "content": with_image_text(
+                    message.content, (message.retrieval or {}).get("attachments", [])
+                ),
+            }
             for message in previous_messages[-8:]
             if message.content is not None
         ]
@@ -1465,6 +1646,7 @@ def create_app(
             user.id,
             role="user",
             content=payload.question,
+            retrieval={"attachments": attachments} if attachments else None,
         )
         if user_message is None:
             raise PublicApiError(
@@ -1473,57 +1655,106 @@ def create_app(
 
         answer: str | None = None
         error: dict[str, str] | None = None
-        if not citations:
-            answer = "当前笔记不足以回答"
-        else:
-            adapters = build_adapters_for_user(
-                settings,
-                user.id,
-                app.state.ai_config_store,
-                offline_responses=offline_responses,
-                real_adapters=real_adapters,
-            )
-            def normalize_llm_result(result: AIResult) -> AIResult:
-                if result.failure is not None:
-                    return result
-                response_payload = result.payload
-                if not isinstance(response_payload, Mapping):
-                    return safe_failure(
-                        "llm",
-                        "incompatible_response",
-                        deterministic=result.deterministic,
-                    )
-                response_text = response_payload.get("text")
-                if not isinstance(response_text, str) or not response_text.strip():
-                    return safe_failure(
-                        "llm",
-                        "incompatible_response",
-                        deterministic=result.deterministic,
-                    )
-                return result
+        adapters = build_adapters_for_user(
+            settings,
+            user.id,
+            app.state.ai_config_store,
+            offline_responses=offline_responses,
+            real_adapters=real_adapters,
+        )
 
+        def normalize_llm_result(result: AIResult) -> AIResult:
+            if result.failure is not None:
+                return result
+            response_payload = result.payload
+            if not isinstance(response_payload, Mapping):
+                return safe_failure(
+                    "llm",
+                    "incompatible_response",
+                    deterministic=result.deterministic,
+                )
+            if response_payload.get("tool_calls"):
+                return result
+            response_text = response_payload.get("text")
+            if not isinstance(response_text, str) or not response_text.strip():
+                return safe_failure(
+                    "llm",
+                    "incompatible_response",
+                    deterministic=result.deterministic,
+                )
+            return result
+
+        from .note_tools import TOOLS, NoteTools
+
+        note_tools = NoteTools(app, user, record_audit)
+        tool_messages = []
+        from .chat_stream import emit
+
+        for round_index in range(6):
+            emit("status", {"text": "正在生成回答…"})
             result = invoke_ai(
                 "llm",
                 adapters["llm"],
                 {
-                    "question": payload.question,
+                    "question": with_image_text(payload.question, attachments),
                     "evidence": citations,
                     "session_context": session_context,
+                    "tools": [
+                        tool
+                        for tool in TOOLS
+                        if tool["function"]["name"] != "update_note" or note_tools.read_versions
+                    ],
+                    "knowledge_context": note_tools.summary(),
+                    "tool_messages": tool_messages,
+                    "finish_with_answer": round_index >= 3,
                 },
                 normalize=normalize_llm_result,
             )
-            if result.succeeded:
-                response_payload = result.payload or {}
-                answer = str(response_payload["text"]).strip()
-            if answer is None:
-                public = public_ai_result(result)
-                failure = public.get("failure")
-                if isinstance(failure, Mapping):
-                    error = {
-                        "service": "大模型服务",
-                        "category": str(failure["category"]),
-                        "recovery_direction": str(failure["recovery_direction"]),
+            if not result.succeeded:
+                failure = public_ai_result(result).get("failure", {})
+                error = {
+                    "service": "大模型服务",
+                    "category": str(failure.get("category", "unavailable")),
+                    "recovery_direction": str(failure.get("recovery_direction", "请重试")),
+                }
+                break
+            response_payload = result.payload or {}
+            calls = response_payload.get("tool_calls")
+            if not calls:
+                answer = str(response_payload.get("text", "")).strip()
+                break
+            if not isinstance(calls, list) or len(calls) > 8:
+                error = {
+                    "service": "笔记工具",
+                    "category": "invalid_parameters",
+                    "recovery_direction": "工具调用过多，请缩小任务范围",
+                }
+                break
+            tool_messages.append(
+                {
+                    "role": "assistant",
+                    "content": response_payload.get("text") or "",
+                    "tool_calls": calls,
+                }
+            )
+            for call in calls:
+                try:
+                    function = call["function"]
+                    arguments = json.loads(function["arguments"])
+                    emit("tool_start", {"tool": function["name"]})
+                    tool_result = note_tools.execute(function["name"], arguments)
+                    emit("tool_end", note_tools.events[-1])
+                except (KeyError, TypeError, ValueError):
+                    tool_result = {"error": "无效工具参数，请修正后重试"}
+                tool_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id", ""),
+                        "content": json.dumps(tool_result, ensure_ascii=False),
                     }
+                )
+        else:
+            answer = "已达到本轮工具调用上限。已执行的操作见下方记录，你可以继续要求我处理。"
 
         assistant_message = app.state.note_search_session_store.append_message_for_owner(
             session.id,
@@ -1531,12 +1762,16 @@ def create_app(
             role="assistant",
             content=answer,
             citations=citations if answer not in {None, "当前笔记不足以回答"} else [],
-            retrieval=serialize_search_outcome(outcome),
+            retrieval={**serialize_search_outcome(outcome), "tool_events": note_tools.events},
             error=error,
         )
         if assistant_message is None:
             raise PublicApiError(
                 404, "NOTE_SEARCH_SESSION_NOT_FOUND", "the requested session was not found"
+            )
+        if not previous_messages and session.title in {"新对话", "新的笔记检索会话"}:
+            app.state.note_search_session_store.rename_for_owner(
+                session.id, user.id, payload.question[:24]
             )
         updated_session = require_session(session.id, user)
         return {
@@ -1550,6 +1785,58 @@ def create_app(
                 )
             ],
         }
+
+    @app.post("/api/v1/note-search-sessions/{session_id}/stream", tags=["note-search-sessions"])
+    async def stream_note_search_session(
+        session_id: UUID,
+        payload: NoteSearchQuestionInput,
+        user: UserRecord = Depends(current_user),
+    ):
+        import asyncio
+        import queue
+
+        from .chat_stream import stream_sink
+
+        require_session(session_id, user)
+        events = queue.Queue()
+
+        def run():
+            token = stream_sink.set(lambda kind, data: events.put((kind, data)))
+            try:
+                events.put(
+                    ("done", asyncio.run(ask_note_search_session(session_id, payload, user)))
+                )
+            except PublicApiError as exc:
+                events.put(("error", {"message": exc.message}))
+            except Exception:
+                events.put(("error", {"message": "回答中断，请刷新会话查看已保存内容后重试。"}))
+            finally:
+                stream_sink.reset(token)
+                events.put(None)
+
+        async def generate():
+            task = asyncio.create_task(asyncio.to_thread(run))
+            yield 'event: status\ndata: {"text":"正在检索知识库…"}\n\n'
+            while True:
+                try:
+                    event = events.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.03)
+                    continue
+                if event is None:
+                    break
+                kind, data = event
+                yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            await task
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.get("/api/v1/notes/{note_id}", tags=["notes"])
     async def get_note(
@@ -1676,9 +1963,7 @@ def create_app(
         payload: OrganizationNameInput,
         user: UserRecord = Depends(current_user),
     ) -> dict[str, object]:
-        return serialize_category(
-            app.state.category_store.create_for_owner(user.id, payload.name)
-        )
+        return serialize_category(app.state.category_store.create_for_owner(user.id, payload.name))
 
     @app.get("/api/v1/categories", tags=["categories"])
     async def list_categories(user: UserRecord = Depends(current_user)) -> dict[str, object]:
@@ -1712,9 +1997,7 @@ def create_app(
         tags=["categories"],
         status_code=status.HTTP_204_NO_CONTENT,
     )
-    async def delete_category(
-        category_id: UUID, user: UserRecord = Depends(current_user)
-    ) -> None:
+    async def delete_category(category_id: UUID, user: UserRecord = Depends(current_user)) -> None:
         require_category(category_id, user)
         app.state.note_store.clear_category_for_owner(category_id, user.id)
         if not app.state.category_store.delete_for_owner(category_id, user.id):
@@ -1730,9 +2013,7 @@ def create_app(
     @app.get("/api/v1/tags", tags=["tags"])
     async def list_tags(user: UserRecord = Depends(current_user)) -> dict[str, object]:
         return {
-            "items": [
-                serialize_tag(tag) for tag in app.state.tag_store.list_for_owner(user.id)
-            ]
+            "items": [serialize_tag(tag) for tag in app.state.tag_store.list_for_owner(user.id)]
         }
 
     @app.get("/api/v1/tags/{tag_id}", tags=["tags"])
@@ -1864,9 +2145,7 @@ def create_app(
             audit_test_result(validation_failure)
             public = public_ai_result(validation_failure)
             public["status"] = "unavailable"
-            public["test_kind"] = (
-                "deterministic" if validation_failure.deterministic else "real"
-            )
+            public["test_kind"] = "deterministic" if validation_failure.deterministic else "real"
             return JSONResponse(content=public, headers={"Cache-Control": "no-store"})
         candidate_services = {capability: candidate}
         if settings.ai_runtime_mode == "offline_test":
@@ -2025,7 +2304,7 @@ def create_app(
         @app.get("/api/v1/test/owned-resources", tags=["test"])
         async def list_test_owned_resources(
             user: UserRecord = Depends(current_user),
-    ) -> dict[str, list[dict[str, object]]]:
+        ) -> dict[str, list[dict[str, object]]]:
             resources = app.state.owned_resource_store.list_for_owner(user.id)
             return {"items": [serialize_owned_resource(resource) for resource in resources]}
 
@@ -2034,7 +2313,7 @@ def create_app(
             request: Request,
             resource_id: UUID,
             user: UserRecord = Depends(current_user),
-    ) -> dict[str, object]:
+        ) -> dict[str, object]:
             resource = require_owned_resource(request, resource_id, user)
             return serialize_owned_resource(resource)
 
@@ -2044,7 +2323,7 @@ def create_app(
             resource_id: UUID,
             payload: OwnedResourceInput,
             user: UserRecord = Depends(current_user),
-    ) -> dict[str, object]:
+        ) -> dict[str, object]:
             resource = require_owned_resource(request, resource_id, user)
             updated = app.state.owned_resource_store.update_for_owner(
                 resource.id,

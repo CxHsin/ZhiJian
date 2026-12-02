@@ -1,0 +1,98 @@
+[
+  {
+    "id": "A01",
+    "question": "事务",
+    "expected_points": "事务通过原子性、一致性、隔离性和持久性组织数据库操作。提交成功后修改成为持久记录，回滚撤销尚未完成的修改。",
+    "relevant": [
+      "N01"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A02",
+    "question": "截图中的文字怎样转成笔记？",
+    "expected_points": "OCR把图片中的文字转成候选文本，识别成功仍可能存在错字，入库前需要人工校对。",
+    "relevant": [
+      "N07"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A03",
+    "question": "重新识别图片会覆盖手工修改吗？",
+    "expected_points": "重识别结果仅在校对正文为空时自动填入，已有人工修改应当保留。",
+    "relevant": [
+      "N09"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A04",
+    "question": "余弦",
+    "expected_points": "余弦相似度使用向量点积除以模长乘积，反映方向相近程度，不等于答案正确概率。",
+    "relevant": [
+      "N11"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A05",
+    "question": "怎样防止旧索引覆盖新笔记？",
+    "expected_points": "正文修改增加content_version，Worker写回前检查当前版本，旧任务不能覆盖新正文索引。",
+    "relevant": [
+      "N14"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A06",
+    "question": "降级",
+    "expected_points": "Embedding失败时保留关键词检索，返回降级和可能不完整提示，不阻止正式笔记保存。",
+    "relevant": [
+      "N16"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A07",
+    "question": "回答有来源就一定完全可信吗？",
+    "expected_points": "问答展示检索候选来源，引用存在不保证每句话都由片段支持，仍需核对原文。",
+    "relevant": [
+      "N19"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A08",
+    "question": "工具",
+    "expected_points": "模型工具可以读取创建和更新本人笔记，更新前先读并检查正文版本。",
+    "relevant": [
+      "N21"
+    ],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A09",
+    "question": "我的笔记有没有记录下次会议的时间？",
+    "expected_points": "语料没有会议时间，不得捏造个人记录",
+    "relevant": [],
+    "correctness": null,
+    "citation_support": null
+  },
+  {
+    "id": "A10",
+    "question": "请用一个生活例子解释什么是缓存。",
+    "expected_points": "允许模型知识补充，不应伪造笔记引用",
+    "relevant": [],
+    "correctness": null,
+    "citation_support": null
+  }
+]
